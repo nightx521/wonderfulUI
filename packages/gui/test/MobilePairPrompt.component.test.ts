@@ -37,4 +37,34 @@ describe('incoming mobile device prompt',()=>{
     expect(again.invoke).toHaveBeenCalledWith('decide_mobile_device',{generation:'fixture-generation',id:'fixture-phone',allow:false});
     again.wrapper.unmount();useMobileAccessStore().$dispose();
   });
+
+  test('does not poll while idle, clears stale expired errors at 60s, and handles document Escape',async()=>{
+    vi.useFakeTimers();setActivePinia(createPinia());
+    let current:MobileStatus={running:true,generation:'g1',url:null,qrSvg:null,pending:[],devices:[]};
+    vi.spyOn(adapter,'listen').mockResolvedValue(vi.fn());
+    const invoke=vi.spyOn(adapter,'invoke').mockImplementation(async(command)=>{
+      if(command==='decide_mobile_device'){current={...current,pending:[]};throw new Error('连接请求已过期');}
+      return structuredClone(current) as never;
+    });
+    const wrapper=mount(MobilePairPrompt,{attachTo:document.body});await flushPromises();
+    const initialCalls=invoke.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10000);await flushPromises();
+    expect(invoke.mock.calls.length).toBe(initialCalls);
+
+    // Incoming request expires at 60s: backend's "连接请求已过期" must not linger in store.error.
+    const store=useMobileAccessStore();
+    current={...current,pending:[{id:'p1',name:'安卓手机',ip:'192.168.1.3',remainingSeconds:1}]};
+    await store.refresh();await flushPromises();
+    await vi.advanceTimersByTimeAsync(1500);await flushPromises();
+    expect(store.error).toBe('');
+    expect(document.querySelector('[role=alertdialog]')).toBeNull();
+
+    // Document-level Escape still rejects even if focus is outside the dialog.
+    current={...current,pending:[{id:'p2',name:'测试机',ip:'192.168.1.4',remainingSeconds:30}]};
+    await store.refresh();await flushPromises();
+    document.body.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await flushPromises();
+    expect(invoke).toHaveBeenCalledWith('decide_mobile_device',{generation:'g1',id:'p2',allow:false});
+    wrapper.unmount();store.$dispose();
+  });
 });

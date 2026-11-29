@@ -38,11 +38,22 @@ const safeErrors = new Set([
   "局域网地址不可用",
   "手机访问端口 22358 无法使用，可能被其它程序占用",
   "手机访问防火墙授权未完成，请允许系统授权后重试",
+  "手机访问防火墙授权未完成，请在设置中重新开启",
+  "手机访问防火墙授权已失效，请在设置中重新开启",
   "资料库暂时无法读取，请稍后重试",
   "资料库较大，暂时无法在手机中加载",
   "已记住设备的设置无法读取，请检查本地设置",
+  "已记住设备的本地设置异常，已重置为关闭，请重新开启",
   "设备授权设置保存失败，请稍后重试",
 ]);
+const expiredErrors = new Set(["连接请求已过期", "连接请求已处理"]);
+export function safeMobileError(
+  text: string | null | undefined,
+  fallback = "手机访问操作未完成，请重试。",
+): string {
+  if (!text) return fallback;
+  return safeErrors.has(text) ? text : fallback;
+}
 export const useMobileAccessStore = defineStore("mobile-access", () => {
   const status = ref<MobileStatus>(empty()),
     busy = ref(false),
@@ -80,7 +91,11 @@ export const useMobileAccessStore = defineStore("mobile-access", () => {
       /* Keep the last known service state on transient status failures. */
     }
   }
-  async function action(command: string, args?: Record<string, unknown>) {
+  async function action(
+    command: string,
+    args?: Record<string, unknown>,
+    options?: { suppressExpired?: boolean },
+  ) {
     if (busy.value) return;
     const revision = ++epoch;
     busy.value = true;
@@ -92,23 +107,33 @@ export const useMobileAccessStore = defineStore("mobile-access", () => {
     } catch (e) {
       if (revision === epoch && !disposed) {
         const text = e instanceof Error ? e.message : String(e);
-        error.value = safeErrors.has(text)
-          ? text
-          : "手机访问操作未完成，请重试。";
+        if (options?.suppressExpired && expiredErrors.has(text)) return;
+        error.value = safeMobileError(text);
       }
     } finally {
       if (revision === epoch) busy.value = false;
     }
   }
+  function clearError() {
+    error.value = "";
+  }
   async function setEnabled(enabled: boolean) {
     await action(enabled ? "start_mobile_access" : "stop_mobile_access");
   }
-  async function decide(id: string, allow: boolean) {
-    await action("decide_mobile_device", {
-      generation: status.value.generation,
-      id,
-      allow,
-    });
+  async function decide(
+    id: string,
+    allow: boolean,
+    options?: { suppressExpired?: boolean },
+  ) {
+    await action(
+      "decide_mobile_device",
+      {
+        generation: status.value.generation,
+        id,
+        allow,
+      },
+      options,
+    );
   }
   async function revoke(id: string) {
     await action("revoke_mobile_device", {
@@ -136,6 +161,7 @@ export const useMobileAccessStore = defineStore("mobile-access", () => {
     status,
     busy,
     error,
+    clearError,
     init,
     refresh,
     setEnabled,

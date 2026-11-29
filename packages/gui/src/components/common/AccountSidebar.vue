@@ -103,6 +103,7 @@
 import {
   ref,
   computed,
+  watch,
   onMounted,
   onUnmounted,
   nextTick,
@@ -299,6 +300,7 @@ async function commitRename(a: Account) {
 }
 
 function initSortable() {
+  if (sortable) return;
   const list = document.querySelector<HTMLElement>(`.pane.accounts ${sortableListSelector}`);
   if (!list) return;
   sortable = new Sortable(list, {
@@ -337,6 +339,15 @@ function initSortable() {
 }
 
 const sortableListSelector = '.account-sortable-list';
+
+watch(() => realCount.value > 0, (hasAccounts) => {
+  if (hasAccounts) {
+    nextTick(() => initSortable());
+  } else {
+    sortable?.destroy();
+    sortable = null;
+  }
+});
 
 onMounted(() => {
   nextTick(() => initSortable());

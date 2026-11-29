@@ -42,7 +42,7 @@
         <p class="muted">
           {{
             phase === "pending"
-              ? "请在电脑的“设置 → 手机访问”中允许这台设备连接。"
+              ? "请在电脑弹窗或“设置 → 手机访问”中允许这台设备连接。"
               : "在同一局域网中，浏览和回看电脑上的高光。"
           }}
         </p>
@@ -231,7 +231,7 @@
       <div class="match-list">
         <button
           v-for="match in visible"
-          :key="match.matches_id"
+          :key="matchKey(match)"
           class="match-card"
           @click="openMatch(match)"
         >
@@ -436,8 +436,13 @@ const filters = ref<FilterState>(readFilters()),
 const accountId = ref(""),
   selectedId = ref(fragment.get("match") ?? ""),
   limit = ref(40);
+function matchKey(match: MatchRecord) {
+  return `${match.openID}:${match.matches_id}`;
+}
 const selected = computed(() =>
-  library.value.matches.find((m) => m.matches_id === selectedId.value),
+  library.value.matches.find(
+    (m) => matchKey(m) === selectedId.value || m.matches_id === selectedId.value,
+  ),
 );
 const playing = ref<VideoItem | null>(null),
   videoElement = ref<HTMLVideoElement | null>(null),
@@ -514,9 +519,11 @@ const filterGroups = computed(() =>
     ),
   })),
 );
+const RECONNECT_NOTICE = "与电脑连接暂时中断，正在尝试重连…";
 let disposed = false,
   timer: ReturnType<typeof setInterval> | undefined,
-  heartbeatBusy = false;
+  heartbeatBusy = false,
+  transientFailures = 0;
 let pending: { requestId: string; requestToken: string } | null = null;
 function label(a: Account) {
   return (
@@ -591,11 +598,12 @@ function videoFailed() {
 }
 function openMatch(match: MatchRecord) {
   stopVideo();
-  selectedId.value = match.matches_id;
+  const key = matchKey(match);
+  selectedId.value = key;
   history.pushState(
-    { match: match.matches_id },
+    { match: key },
     "",
-    `#match=${match.matches_id}`,
+    `#match=${encodeURIComponent(key)}`,
   );
   window.scrollTo(0, 0);
 }
@@ -657,7 +665,9 @@ async function refreshLibrary() {
     if (disposed) return;
     const failure = e as AccessError;
     if (
-      (failure.status === 401 || failure.status === 403) &&
+      (failure.status === 401 ||
+        failure.status === 403 ||
+        failure.status === 410) &&
       phase.value === "library"
     ) {
       disconnected(failure.message);
@@ -698,12 +708,26 @@ async function heartbeat() {
   try {
     if (phase.value === "pending" && pending) {
       const status = await api<{ status: string }>("/api/pair/status", pending);
+      transientFailures = 0;
+      if (error.value === RECONNECT_NOTICE) error.value = "";
       if (status.status === "approved") await refreshLibrary();
     } else if (phase.value === "library") {
       await api("/api/session");
+      transientFailures = 0;
+      if (error.value === RECONNECT_NOTICE) error.value = "";
     }
   } catch (e) {
-    if (!disposed) disconnected((e as Error).message);
+    if (disposed) return;
+    const terminal =
+      e instanceof AccessError &&
+      (e.status === 401 || e.status === 403 || e.status === 410);
+    if (terminal) {
+      transientFailures = 0;
+      disconnected(e.message);
+    } else {
+      transientFailures += 1;
+      if (transientFailures >= 2) error.value = RECONNECT_NOTICE;
+    }
   } finally {
     heartbeatBusy = false;
   }
@@ -727,6 +751,12 @@ function dateString(ms: number | null) {
 }
 function toggleCategory(key: CategoryKey, value: string) {
   const current = draft.value[key] as string[];
+  if (key === "roomTypes") {
+    draft.value.roomTypes = current.includes(value)
+      ? []
+      : [value as FilterState["roomTypes"][number]];
+    return;
+  }
   (draft.value as unknown as Record<string, string[]>)[key] = current.includes(
     value,
   )

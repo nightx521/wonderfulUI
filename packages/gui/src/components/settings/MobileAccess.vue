@@ -53,7 +53,12 @@
       {{ mobile.error || copyError }}
     </p>
     <p v-if="mobile.status.restoreError" class="mobile-error" role="alert">
-      手机访问未能自动恢复，请检查局域网后重新开启。
+      {{
+        safeMobileError(
+          mobile.status.restoreError,
+          "手机访问未能自动恢复，请检查网络或重新开启。",
+        )
+      }}
     </p>
     <template v-if="mobile.status.running">
       <div class="mobile-entry">
@@ -170,7 +175,10 @@
 </template>
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
-import { useMobileAccessStore } from "../../stores/mobile-access";
+import {
+  safeMobileError,
+  useMobileAccessStore,
+} from "../../stores/mobile-access";
 const mobile = useMobileAccessStore();
 const copied = ref(false),
   copyError = ref("");
@@ -205,8 +213,8 @@ async function copyLink() {
 onMounted(() => {
   void mobile.init();
   poll = setInterval(() => {
-    void mobile.refresh();
-  }, 1500);
+    if (mobile.status.running) void mobile.refresh();
+  }, 5000);
 });
 onUnmounted(() => {
   if (poll) clearInterval(poll);

@@ -64,6 +64,18 @@ pub fn ensure_mobile_ready() -> Result<(), String> {
     }
 }
 
+/// Non-interactive firewall check for startup auto-restore: never launches UAC.
+pub fn check_mobile_ready() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return windows::check_ready(AccessKind::Mobile);
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 /// Returns `Some(exit_code)` only for the exact internal helper invocation.
 /// The caller must exit before initializing Tauri so the helper cannot open a
 /// normal UI process or register renderer commands.
@@ -141,6 +153,30 @@ mod windows {
     enum HelperLaunchError {
         Cancelled,
         Failed(String),
+    }
+
+    pub fn check_ready(kind: AccessKind) -> Result<(), String> {
+        let lock = FIREWALL_MUTEX.get_or_init(|| Mutex::new(()));
+        let _guard = lock
+            .lock()
+            .map_err(|_| "手机访问防火墙授权未完成，请在设置中重新开启".to_string())?;
+        let executable = current_executable().map_err(|error| {
+            log_detail(format!("resolve current executable failed: {error}"));
+            "手机访问防火墙授权未完成，请在设置中重新开启".to_string()
+        })?;
+        let _com = ComApartment::initialize().map_err(|error| {
+            log_detail(error);
+            "手机访问防火墙授权未完成，请在设置中重新开启".to_string()
+        })?;
+        let policy = firewall_policy().map_err(|error| {
+            log_detail(format!("create firewall policy failed: {error:?}"));
+            "手机访问防火墙授权未完成，请在设置中重新开启".to_string()
+        })?;
+        if rule_is_correct(&policy, &executable, kind) {
+            return Ok(());
+        }
+        log_detail("mobile firewall rule is missing or outdated during startup restore; deferring UAC until manual enable");
+        Err("手机访问防火墙授权已失效，请在设置中重新开启".into())
     }
 
     pub fn ensure_ready(kind: AccessKind) -> Result<(), String> {

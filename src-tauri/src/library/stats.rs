@@ -98,11 +98,7 @@ pub fn compute(conn: &Connection) -> Result<LibraryStats, String> {
         )
         .map_err(|e| format!("sum video stats: {}", e))?;
 
-    let total_accounts: i64 = conn
-        .query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
-        .map_err(|e| format!("count accounts: {}", e))?;
-
-    let accounts = {
+    let (raw_native, accounts) = {
         let mut stmt = conn
             .prepare(
                 "SELECT
@@ -112,7 +108,9 @@ pub fn compute(conn: &Connection) -> Result<LibraryStats, String> {
                    COUNT(DISTINCT v.id),
                    COALESCE(a.source_size_bytes, 0) + COALESCE(a.snapshot_size_bytes, 0),
                    COALESCE(a.source_path, ''),
-                   a.parse_error
+                   a.parse_error,
+                   a.parse_error_code,
+                   p.custom_name
                  FROM accounts a
                  LEFT JOIN matches m ON m.openid = a.openid
                  LEFT JOIN videos v ON v.match_id = m.id
@@ -123,23 +121,45 @@ pub fn compute(conn: &Connection) -> Result<LibraryStats, String> {
             .map_err(|e| format!("prepare account stats: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
-                Ok(AccountStat {
-                    openid: row.get(0)?,
-                    label: row.get(1)?,
-                    match_count: row.get(2)?,
-                    video_count: row.get(3)?,
-                    source_bytes: row.get(4)?,
-                    source_path: row.get(5)?,
-                    parse_error: row.get(6)?,
-                })
+                Ok((
+                    AccountStat {
+                        openid: row.get(0)?,
+                        label: row.get(1)?,
+                        match_count: row.get(2)?,
+                        video_count: row.get(3)?,
+                        source_bytes: row.get(4)?,
+                        source_path: row.get(5)?,
+                        parse_error: row.get(6)?,
+                    },
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                ))
             })
             .map_err(|e| format!("query account stats: {}", e))?;
-        let mut accs = Vec::new();
+        let mut raw = Vec::new();
+        let mut visible = Vec::new();
         for row in rows {
-            accs.push(row.map_err(|e| format!("read account row: {}", e))?);
+            let (mut stat, error_code, custom_name) =
+                row.map_err(|e| format!("read account row: {}", e))?;
+            if error_code.as_deref() == Some("partial_records") {
+                if let Some(error) = stat.parse_error.as_deref() {
+                    stat.parse_error =
+                        super::warning_ack::visible_diagnostics(conn, &stat.openid, error)
+                            .map_err(|e| format!("filter account warnings: {}", e))?
+                            .0;
+                }
+            }
+            raw.push(stat.clone());
+            let is_visible = stat.match_count > 0
+                || stat.parse_error.as_deref().is_some_and(|e| !e.trim().is_empty())
+                || custom_name.as_deref().is_some_and(|n| !n.trim().is_empty());
+            if is_visible {
+                visible.push(stat);
+            }
         }
-        accs
+        (raw, visible)
     };
+    let total_accounts = accounts.len() as i64;
 
     let recent_scans = {
         let now = now_ms();
@@ -217,7 +237,7 @@ pub fn compute(conn: &Connection) -> Result<LibraryStats, String> {
         result.videos_bytes = 0;
         result.missing_videos = 0;
         result.missing_videos_bytes = 0;
-        let native = result.accounts;
+        let native = raw_native;
         result.accounts = view
             .accounts
             .iter()
@@ -316,18 +336,58 @@ mod tests {
              source_size_bytes, snapshot_size_bytes, last_seen_at)
              VALUES
              ('a', 'Alpha', '1111', 'aclos_wonderfuldb', 'a-path', 100, 20, 1),
-             ('b', 'Beta', '2222', 'aclos_wonderfuldb', 'b-path', 200, 0, 1)",
+             ('b', 'Beta', '2222', 'aclos_wonderfuldb', 'b-path', 200, 0, 1),
+             ('hidden-empty', 'Ghost', '3333', 'aclos_wonderfuldb', 'c-path', 50, 0, 1)",
             [],
         )
         .expect("accounts inserted");
+        conn.execute(
+            "INSERT INTO matches(id, source_id, source_match_id, openid, matches_time, stats_json, last_seen_at)
+             VALUES
+             ('m-a', 'aclos_wonderfuldb', 'm-a', 'a', 1, '{}', 1),
+             ('m-b', 'aclos_wonderfuldb', 'm-b', 'b', 2, '{}', 1)",
+            [],
+        )
+        .expect("matches inserted");
         let stats = compute(&conn).expect("compute succeeds");
-        assert_eq!(stats.source_bytes, 320);
+        assert_eq!(stats.source_bytes, 370);
         assert_eq!(stats.total_accounts, 2);
         assert_eq!(stats.accounts.len(), 2);
         assert_eq!(stats.accounts[0].openid, "b");
         assert_eq!(stats.accounts[0].source_bytes, 200);
         assert_eq!(stats.accounts[1].openid, "a");
         assert_eq!(stats.accounts[1].source_bytes, 120);
+    }
+
+    #[test]
+    fn compute_hides_empty_accounts_and_silenced_partial_warnings_without_imports() {
+        let conn = open_memory_for_test().expect("memory db opens");
+        migrate(&conn).expect("migration succeeds");
+        let training_only = serde_json::json!({
+            "skipped_records": 1,
+            "training_records": 1,
+            "records": [{"fingerprint": "a".repeat(64), "reason": "training_records"}]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO accounts(openid, nick, source_id, source_path, parse_error, parse_error_code, last_seen_at)
+             VALUES
+             ('active', 'Active', 'aclos_wonderfuldb', 'a-path', ?1, 'partial_records', 1),
+             ('empty-silent', 'Empty', 'aclos_wonderfuldb', 'b-path', ?1, 'partial_records', 1)",
+            [&training_only],
+        )
+        .expect("accounts inserted");
+        conn.execute(
+            "INSERT INTO matches(id, source_id, source_match_id, openid, matches_time, stats_json, last_seen_at)
+             VALUES('m1', 'aclos_wonderfuldb', 'm1', 'active', 1, '{}', 1)",
+            [],
+        )
+        .expect("match inserted");
+        let stats = compute(&conn).expect("compute succeeds");
+        assert_eq!(stats.total_accounts, 1);
+        assert_eq!(stats.accounts.len(), 1);
+        assert_eq!(stats.accounts[0].openid, "active");
+        assert!(stats.accounts[0].parse_error.is_none());
     }
 
     #[test]

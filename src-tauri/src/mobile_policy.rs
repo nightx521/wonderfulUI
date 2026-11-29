@@ -15,6 +15,7 @@ pub const MOBILE_PORT: u16 = 22358;
 pub const MOBILE_RULE: &str = "WonderfulUI Mobile Access";
 pub const MOBILE_HELPER: &str = "--wui-mobile-firewall-helper";
 const PAIR_TTL: Duration = Duration::from_secs(60);
+const CLAIM_GRACE: Duration = Duration::from_secs(30);
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 pub const COOKIE: &str = "wui_mobile";
 const MAX_DEVICES: usize = 4;
@@ -230,6 +231,10 @@ impl Pairing {
             );
         }
         pending.outcome = Some(allow);
+        // Once desktop decides within the 60s window, give the phone time to
+        // collect the decision on its next poll so late approvals never create
+        // ghost devices.
+        pending.until = pending.until.max(Instant::now() + CLAIM_GRACE);
         Ok(())
     }
     pub fn poll(
@@ -259,7 +264,14 @@ impl Pairing {
             }
         }
     }
+    #[cfg(test)]
     pub fn authorize(&mut self, token: &str, ip: IpAddr) -> Option<Grant> {
+        self.authorize_with_status(token, ip).map(|(grant, _)| grant)
+    }
+    /// Authorize a request cookie. Returns `(grant, reconnected)` where
+    /// `reconnected` is true when a remembered browser resumed an offline
+    /// session (or changed IP) so desktop UI can refresh its device list.
+    pub fn authorize_with_status(&mut self, token: &str, ip: IpAddr) -> Option<(Grant, bool)> {
         self.prune();
         if !self.enabled || token.len() != 43 {
             return None;
@@ -275,7 +287,7 @@ impl Pairing {
                 until: d.until,
             })
         {
-            return Some(grant);
+            return Some((grant, false));
         }
         // A remembered browser proves possession of its credential, not its IP/name.
         let trusted = self
@@ -307,7 +319,7 @@ impl Pairing {
                 active: active.clone(),
             },
         );
-        Some(Grant { active, until })
+        Some((Grant { active, until }, true))
     }
     pub fn revoke(&mut self, id: &str) -> Result<(), String> {
         self.trust
@@ -321,6 +333,7 @@ impl Pairing {
         Ok(())
     }
     pub fn configure_remember(&mut self, remember: bool) -> Result<(), String> {
+        self.prune();
         let mut trust = self.trust.lock().unwrap_or_else(|e| e.into_inner());
         let mut devices = trust.devices().to_vec();
         for d in self.devices.values() {
@@ -483,6 +496,37 @@ mod tests {
         assert!(p.poll(&id, &secret, ip).is_err());
         assert!(p.infos().0.is_empty());
         assert!(p.infos().1.is_empty());
+    }
+    #[test]
+    fn late_approval_grants_claim_grace_so_phone_collects_cookie() {
+        let ip = "192.168.1.2".parse().unwrap();
+        let mut p = Pairing::default();
+        let (id, secret) = p.begin(&p.invite.clone(), "Phone", ip).unwrap();
+        // Simulate approving with only milliseconds remaining in the 60s window.
+        p.pending.get_mut(&id).unwrap().until = Instant::now() + Duration::from_millis(50);
+        p.decide(&id, true).unwrap();
+        assert!(p.pending[&id].until >= Instant::now() + Duration::from_secs(20));
+        assert!(p.infos().0.is_empty());
+        let token = p.poll(&id, &secret, ip).unwrap().unwrap();
+        let (_, reconnected) = p.authorize_with_status(&token, ip).unwrap();
+        assert!(!reconnected);
+    }
+    #[test]
+    fn authorize_with_status_reports_reconnect_only_on_session_resume() {
+        let ip = "192.168.1.2".parse().unwrap();
+        let mut first = Pairing::default();
+        first.configure_remember(true).unwrap();
+        let trust = first.trust.clone();
+        let (id, secret) = first.begin(&first.invite.clone(), "Phone", ip).unwrap();
+        first.decide(&id, true).unwrap();
+        let token = first.poll(&id, &secret, ip).unwrap().unwrap();
+        first.close();
+        let mut next = Pairing {
+            trust,
+            ..Pairing::default()
+        };
+        assert_eq!(next.authorize_with_status(&token, ip).unwrap().1, true);
+        assert_eq!(next.authorize_with_status(&token, ip).unwrap().1, false);
     }
     #[test]
     fn range_supports_seek_suffix_empty_and_boundary_cases() {

@@ -164,6 +164,7 @@ import {
 } from '../utils/scan-feedback.ts';
 import type { MatchRecord } from '@wonderful-ui/parser';
 import { accountReadFeedback } from '../utils/account-status.ts';
+import { topModalLayer } from '../utils/modal-layer.ts';
 
 const router = useRouter();
 const account = useAccountStore();
@@ -550,12 +551,9 @@ function onDocEscClearSelection(e: KeyboardEvent) {
   if (e.key !== 'Escape') return;
   if (e.defaultPrevented) return;
   if (ctxMenu.value) return;
-  // Higher layers use capture + stopPropagation; also guard by DOM presence.
+  // Higher layers use capture + stopPropagation; also guard by modal stack and DOM presence.
+  if (topModalLayer() !== null) return;
   if (document.querySelector('.settings-modal-backdrop:not(.is-closing)')) return;
-  if (document.querySelector('.update-modal-backdrop')) return;
-  if (document.querySelector('.player-backdrop')) return;
-  if (document.querySelector('.share-modal-backdrop')) return;
-  if (document.querySelector('.event-list-modal-backdrop')) return;
   if (document.querySelector('.scan-progress-root')) return;
   if (!clearMatchSelection()) return;
   e.preventDefault();

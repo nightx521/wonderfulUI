@@ -1,6 +1,6 @@
 <template>
   <Teleport to="body">
-    <div v-if="request" class="mobile-pair-backdrop" @keydown="onKeydown">
+    <div v-if="request" class="mobile-pair-backdrop">
       <section
         ref="dialog"
         class="mobile-pair-dialog"
@@ -63,6 +63,32 @@ let tick: ReturnType<typeof setInterval> | undefined,
 const seconds = computed(() =>
   Math.max(0, Math.ceil((deadline.value - now.value) / 1000)),
 );
+function stopTick() {
+  if (tick) {
+    clearInterval(tick);
+    tick = undefined;
+  }
+}
+function startTick() {
+  if (tick) return;
+  polls = 0;
+  tick = setInterval(() => {
+    now.value = Date.now();
+    if (!request.value) {
+      stopTick();
+      return;
+    }
+    if (++polls % 3 === 0 && mobile.status.running) void mobile.refresh();
+    if (
+      seconds.value === 0 &&
+      !mobile.busy &&
+      expiredId !== request.value.id
+    ) {
+      expiredId = request.value.id;
+      void decide(false, { suppressExpired: true });
+    }
+  }, 500);
+}
 watch(
   () => `${mobile.status.generation}:${request.value?.id}`,
   () => {
@@ -70,17 +96,27 @@ watch(
     deadline.value =
       now.value + Math.min(60, request.value?.remainingSeconds ?? 60) * 1000;
     expiredId = "";
+    if (request.value) {
+      mobile.clearError();
+      startTick();
+    } else {
+      stopTick();
+    }
   },
   { immediate: true },
 );
 const { onDialogTab } = useDialogFocus(dialog, () => !!request.value, "mobile");
-async function decide(allow: boolean) {
+async function decide(
+  allow: boolean,
+  options?: { suppressExpired?: boolean },
+) {
   const device = request.value;
   if (!device || mobile.busy) return;
-  await mobile.decide(device.id, allow);
+  await mobile.decide(device.id, allow, options);
   await mobile.refresh();
 }
 function onKeydown(event: KeyboardEvent) {
+  if (!request.value) return;
   if (event.key === "Escape" && ownsTopModalLayer("mobile")) {
     event.preventDefault();
     event.stopPropagation();
@@ -88,23 +124,12 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  document.addEventListener("keydown", onKeydown, true);
   void mobile.init();
-  tick = setInterval(() => {
-    now.value = Date.now();
-    if (++polls % 3 === 0 && mobile.status.running) void mobile.refresh();
-    if (
-      request.value &&
-      seconds.value === 0 &&
-      !mobile.busy &&
-      expiredId !== request.value.id
-    ) {
-      expiredId = request.value.id;
-      void decide(false);
-    }
-  }, 500);
 });
 onUnmounted(() => {
-  if (tick) clearInterval(tick);
+  document.removeEventListener("keydown", onKeydown, true);
+  stopTick();
 });
 </script>
 <style scoped>

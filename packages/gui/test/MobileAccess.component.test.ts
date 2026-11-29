@@ -49,4 +49,15 @@ describe('desktop mobile access controls',()=>{
     expect(wrapper.get('[role=alert]').text()).toContain('操作未完成');expect(wrapper.text()).not.toContain('private');
     wrapper.unmount();useMobileAccessStore().$dispose();
   });
+
+  test('displays specific safe restoreError messages instead of always blaming LAN',async()=>{
+    const pinia=createPinia();setActivePinia(pinia);vi.spyOn(adapter,'listen').mockResolvedValue(vi.fn());
+    vi.spyOn(adapter,'invoke').mockResolvedValue({
+      ...off(),
+      restoreError:'手机访问防火墙授权已失效，请在设置中重新开启',
+    } as never);
+    const wrapper=mount(MobileAccess,{global:{plugins:[pinia]}});await flushPromises();
+    expect(wrapper.get('[role=alert]').text()).toBe('手机访问防火墙授权已失效，请在设置中重新开启');
+    wrapper.unmount();useMobileAccessStore().$dispose();
+  });
 });

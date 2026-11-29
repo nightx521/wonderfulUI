@@ -431,6 +431,21 @@ fn upsert_match(conn: &Connection, m: &MatchRecord, now: i64) -> rusqlite::Resul
     Ok(())
 }
 
+fn partial_records_is_cacheable(parse_error: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(parse_error) else {
+        return false;
+    };
+    let has_records = value
+        .get("records")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|records| !records.is_empty());
+    let conflicts = value
+        .get("conflicting_records")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    has_records && conflicts == 0
+}
+
 fn account_is_fresh(
     conn: &Connection,
     openid: &str,
@@ -441,6 +456,7 @@ fn account_is_fresh(
         .query_row(
             "SELECT
                 parse_error,
+                parse_error_code,
                 source_size_bytes,
                 source_mtime_ms,
                 snapshot_size_bytes,
@@ -452,22 +468,35 @@ fn account_is_fresh(
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<i64>>(2)?,
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, Option<i64>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             },
         )
         .optional()?;
 
-    let Some((parse_error, source_size, source_mtime, snapshot_size, snapshot_mtime, details)) =
-        stored
+    let Some((
+        parse_error,
+        parse_error_code,
+        source_size,
+        source_mtime,
+        snapshot_size,
+        snapshot_mtime,
+        details,
+    )) = stored
     else {
         return Ok(false);
     };
-    if details.is_none() || parse_error.as_deref().is_some_and(|e| !e.is_empty()) {
+    let error_blocks_skip = parse_error.as_deref().is_some_and(|e| {
+        !e.is_empty()
+            && !(parse_error_code.as_deref() == Some("partial_records")
+                && partial_records_is_cacheable(e))
+    });
+    if details.is_none() || error_blocks_skip {
         return Ok(false);
     }
 
@@ -1345,7 +1374,11 @@ mod tests {
             "matches_id":"", "videos":[{"video_id":"highlight-without-match","video_type":"击杀集锦"}]
         }));
         let bytes = write_encrypted_fixture(&dir.join("123"), "123", &mixed.to_string());
-        for mode in [ScrapeMode::Full, ScrapeMode::Incremental, ScrapeMode::Full] {
+        for (mode, expected) in [
+            (ScrapeMode::Full, (1, 0, 0)),
+            (ScrapeMode::Incremental, (0, 0, 1)),
+            (ScrapeMode::Full, (1, 0, 0)),
+        ] {
             let summary = scrape_wonderful_dir_with_mode(&conn, &dir, "test", mode, None).unwrap();
             assert_eq!(
                 (
@@ -1353,7 +1386,7 @@ mod tests {
                     summary.errors_seen,
                     summary.skipped_accounts
                 ),
-                (1, 0, 0)
+                expected
             );
             let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
             assert_eq!(
@@ -1398,6 +1431,37 @@ mod tests {
         let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
         assert!(view.accounts[0].error.is_none());
         assert_eq!(view.matches.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn incremental_scan_skips_unchanged_account_with_training_and_missing_id_records() {
+        let dir = std::env::temp_dir().join(format!("wui-partial-skip-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_memory_for_test().unwrap();
+        migrate(&conn).unwrap();
+        let payload = serde_json::json!({
+            "key_wonderful_list_123": [
+                {"matches_id":"valid-match","openID":"123","videos":[{"video_id":"v1","video_src":"","video_type":"击杀集锦"}]},
+                {"matches_id":"","videos":[{"video_id":"v-train","video_src":"","video_type":"战技测试"}]},
+                {"matches_id":"","videos":[{"video_id":"v-miss","video_src":"","video_type":"击杀集锦"}]}
+            ]
+        });
+        write_encrypted_fixture(&dir.join("123"), "123", &payload.to_string());
+        let first =
+            scrape_wonderful_dir_with_mode(&conn, &dir, "test", ScrapeMode::Incremental, None)
+                .unwrap();
+        assert_eq!(first.skipped_accounts, 0);
+        assert_eq!(first.matches_seen, 1);
+
+        let second =
+            scrape_wonderful_dir_with_mode(&conn, &dir, "test", ScrapeMode::Incremental, None)
+                .unwrap();
+        assert_eq!(second.skipped_accounts, 1);
+        let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
+        assert_eq!(view.matches.len(), 1);
+        assert_eq!(view.scan_notices.len(), 1);
+        assert_eq!(view.scan_notices[0].missing_match_ids, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

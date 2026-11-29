@@ -42,10 +42,11 @@
   </Teleport>
 </template>
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "../../tauri-adapter";
 import { useAccountStore } from "../../stores/account";
 import { useDialogFocus } from "../../utils/dialog-focus";
+import { ownsTopModalLayer } from "../../utils/modal-layer";
 const props = defineProps<{
   openid: string;
   expected: string;
@@ -58,6 +59,19 @@ const dialog = ref<HTMLElement | null>(null),
   error = ref("");
 const account = useAccountStore();
 const { onDialogTab } = useDialogFocus(dialog, () => true, "warning");
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && ownsTopModalLayer("warning")) {
+    event.preventDefault();
+    event.stopPropagation();
+    emit("close");
+  }
+}
+onMounted(() => {
+  document.addEventListener("keydown", onKeydown, true);
+});
+onUnmounted(() => {
+  document.removeEventListener("keydown", onKeydown, true);
+});
 async function confirm() {
   if (busy.value) return;
   busy.value = true;

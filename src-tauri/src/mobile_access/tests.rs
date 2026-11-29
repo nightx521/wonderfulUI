@@ -464,3 +464,72 @@ fn shutdown_cancels_an_active_video_response() {
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, f.port)).is_ok());
 }
+
+#[test]
+fn remembered_browser_reconnect_emits_change_notification() {
+    use std::sync::atomic::AtomicUsize;
+    let first = Fixture::start(0);
+    first
+        .core
+        .pairing
+        .lock()
+        .unwrap()
+        .configure_remember(true)
+        .unwrap();
+    let trust = first.core.pairing.lock().unwrap().trust.clone();
+    let (_, cookie) = first.paired();
+    let port = first.port;
+    drop(first);
+
+    let root = std::env::temp_dir().join(format!("wui-mobile-reconn-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let bound_port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let counter = notifications.clone();
+    let core = Core::new(
+        Ipv4Addr::LOCALHOST,
+        bound_port,
+        Arc::new(|| {
+            mobile_library::project(
+                serde_json::from_value(json!({"dir":"","accounts":[],"matches":[],"totalErrors":0}))
+                    .unwrap(),
+                "salt",
+            )
+        }),
+        Arc::new(move |pair_request| {
+            if !pair_request {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+    )
+    .unwrap();
+    core.pairing.lock().unwrap().trust = trust;
+    let run = core.clone();
+    let worker = thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(serve(listener, run))
+    });
+    let r = ureq::get(&format!("{}/api/session", core.origin))
+        .set("Cookie", &cookie)
+        .timeout(Duration::from_secs(5))
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+    let r2 = ureq::get(&format!("{}/api/session", core.origin))
+        .set("Cookie", &cookie)
+        .timeout(Duration::from_secs(5))
+        .call()
+        .unwrap();
+    assert_eq!(r2.status(), 200);
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+    core.close();
+    worker.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

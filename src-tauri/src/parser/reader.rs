@@ -228,8 +228,9 @@ pub fn parse_snapshot_db_checked(path: &Path, openid: &str) -> Result<SnapshotDa
         });
     }
 
-    // Prefer the latest dated pair. Undated names cannot establish name history.
-    identities.sort_by_key(|(time, _, _)| *time);
+    // Prefer the latest dated pair. Among equal timestamps (e.g. multiple
+    // snapshot rows for the same match), prefer an entry that includes #tag.
+    identities.sort_by_key(|(time, _, tag)| (*time, tag.is_some()));
     let mut identities = identities.into_iter().rev();
     let current = identities.next();
     let mut former_names = Vec::new();
@@ -310,6 +311,32 @@ mod tests {
         assert_eq!(parsed.nick.as_deref(), Some("Current"));
         assert_eq!(parsed.tag.as_deref(), Some("33333"));
         assert_eq!(parsed.former_names, ["Previous#11111"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn same_timestamp_snapshot_prefers_entry_with_tag() {
+        let path = std::env::temp_dir().join(format!(
+            "wui-snapshot-same-ts-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let raw = r#"{"key_snapshot_list123":[
+            {"matches_time":200,"snapshot":{"ss_nick":"Current","ss_nick_id":"33333"}},
+            {"matches_time":200,"snapshot":{"ss_nick":"Current"}}
+        ]}"#;
+        let (key, iv) = derive_key_iv("123");
+        use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        let mut bytes = vec![0; raw.len() + 16];
+        bytes[..raw.len()].copy_from_slice(raw.as_bytes());
+        let encrypted = cbc::Encryptor::<aes::Aes256>::new_from_slices(&key, &iv)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut bytes, raw.len())
+            .unwrap();
+        std::fs::write(&path, hex::encode(encrypted)).unwrap();
+        let parsed = parse_snapshot_db_checked(&path, "123").unwrap();
+        assert_eq!(parsed.nick.as_deref(), Some("Current"));
+        assert_eq!(parsed.tag.as_deref(), Some("33333"));
+        assert!(parsed.former_names.is_empty());
         std::fs::remove_file(path).unwrap();
     }
 

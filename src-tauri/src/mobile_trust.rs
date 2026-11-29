@@ -23,30 +23,53 @@ struct Data {
 pub struct TrustStore {
     data: Data,
     path: Option<PathBuf>,
+    recovery_notice: Option<String>,
 }
 impl TrustStore {
     pub fn load(path: PathBuf) -> Result<Self, String> {
-        let data = match std::fs::read(&path) {
-            Ok(bytes) if bytes.len() <= 16 * 1024 => serde_json::from_slice::<Data>(&bytes)
-                .map_err(|_| "已记住设备的设置无法读取，请检查本地设置".to_string())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
-            _ => return Err("已记住设备的设置无法读取，请检查本地设置".into()),
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    data: Data::default(),
+                    path: Some(path),
+                    recovery_notice: None,
+                });
+            }
+            Err(_) => return Err("已记住设备的设置无法读取，请检查本地设置".into()),
         };
-        if data.devices.len() > 4
-            || data.devices.iter().any(|d| {
-                d.id.len() != 43
-                    || d.name.chars().count() > 40
-                    || d.token_hash.len() != 64
-                    || !d.token_hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-            || !data.remember && !data.devices.is_empty()
-        {
-            return Err("已记住设备的设置无法读取，请检查本地设置".into());
-        }
+        let parsed = (bytes.len() <= 16 * 1024)
+            .then(|| serde_json::from_slice::<Data>(&bytes).ok())
+            .flatten()
+            .filter(|data| {
+                data.devices.len() <= 4
+                    && !data.devices.iter().any(|d| {
+                        d.id.len() != 43
+                            || d.name.chars().count() > 40
+                            || d.token_hash.len() != 64
+                            || !d.token_hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    && (data.remember || data.devices.is_empty())
+            });
+        let Some(data) = parsed else {
+            let backup = path.with_extension("json.corrupt");
+            let _ = std::fs::rename(&path, &backup);
+            return Ok(Self {
+                data: Data::default(),
+                path: Some(path),
+                recovery_notice: Some(
+                    "已记住设备的本地设置异常，已重置为关闭，请重新开启".into(),
+                ),
+            });
+        };
         Ok(Self {
             data,
             path: Some(path),
+            recovery_notice: None,
         })
+    }
+    pub fn take_recovery_notice(&mut self) -> Option<String> {
+        self.recovery_notice.take()
     }
     fn save(&mut self, next: Data) -> Result<(), String> {
         if let Some(path) = &self.path {
@@ -79,7 +102,8 @@ impl TrustStore {
     pub fn devices(&self) -> &[TrustedDevice] {
         &self.data.devices
     }
-    pub fn configure(&mut self, remember: bool, devices: Vec<TrustedDevice>) -> Result<(), String> {
+    pub fn configure(&mut self, remember: bool, mut devices: Vec<TrustedDevice>) -> Result<(), String> {
+        devices.truncate(4);
         self.save(Data {
             enabled: self.data.enabled,
             remember,
@@ -137,6 +161,23 @@ mod tests {
         next.set_enabled(false).unwrap();
         assert!(!TrustStore::load(path.clone()).unwrap().enabled());
         assert!(!TrustStore::load(path).unwrap().remember());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_store_is_backed_up_and_reset_instead_of_bricking_access() {
+        let dir = std::env::temp_dir().join(format!("wui-trust-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mobile-access.json");
+        std::fs::write(&path, b"{not valid json").unwrap();
+        let mut store = TrustStore::load(path.clone()).unwrap();
+        assert!(!store.enabled());
+        assert!(!store.remember());
+        assert!(store.devices().is_empty());
+        assert!(store.take_recovery_notice().is_some());
+        assert!(path.with_extension("json.corrupt").is_file());
+        store.set_enabled(true).unwrap();
+        assert!(TrustStore::load(path).unwrap().enabled());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

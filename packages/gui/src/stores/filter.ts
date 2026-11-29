@@ -128,16 +128,19 @@ export const useFilterStore = defineStore('filter', () => {
   // linear walk. The map intentionally omits non-error accounts with zero
   // matches after filtering; consumers must interpret a missing real-account
   // key as zero while filters are active, never as the unfiltered total.
-  function filteredAccountCounts(matches: MatchRecord[], realAccounts: Array<{ openid: string; error?: string }>) {
+  function filteredAccountCounts(
+    matches: MatchRecord[],
+    realAccounts: Array<{ openid: string; error?: string; errorCode?: string }>,
+  ) {
     const counts = new Map<string, number>();
     const filtered = applyFilters(matches, filters.value);
     counts.set(ALL_ACCOUNTS, filtered.length);
     for (const m of filtered) {
       counts.set(m.openID, (counts.get(m.openID) ?? 0) + 1);
     }
-    // Errored accounts always show 0, regardless of any residual matches.
+    // Whole-account read failures show 0; partial_records accounts keep valid matches.
     for (const a of realAccounts) {
-      if (a.error) counts.set(a.openid, 0);
+      if (a.error && a.errorCode !== 'partial_records') counts.set(a.openid, 0);
     }
     return counts;
   }

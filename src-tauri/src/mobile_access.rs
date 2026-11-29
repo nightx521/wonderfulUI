@@ -48,6 +48,7 @@ struct Core {
     ip: Ipv4Addr,
     port: u16,
     pairing: Mutex<Pairing>,
+    qr_cache: Mutex<(String, String)>,
     cached: Mutex<Cached>,
     loader: Loader,
     refresh: tokio::sync::Mutex<()>,
@@ -68,6 +69,7 @@ impl Core {
             ip,
             port,
             pairing: Mutex::new(Pairing::default()),
+            qr_cache: Mutex::new((String::new(), String::new())),
             cached: Mutex::new(Cached {
                 body: snapshot.json.into(),
                 media: snapshot.media,
@@ -79,6 +81,19 @@ impl Core {
             shutdown: Notify::new(),
             changed,
         }))
+    }
+    fn qr_svg_for(&self, url: &str) -> String {
+        let mut cache = self.qr_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.0 == url && !cache.1.is_empty() {
+            return cache.1.clone();
+        }
+        let svg = qrcode::QrCode::new(url.as_bytes())
+            .expect("bounded LAN address")
+            .render::<qrcode::render::svg::Color>()
+            .min_dimensions(220, 220)
+            .build();
+        *cache = (url.to_owned(), svg.clone());
+        svg
     }
     fn close(&self) {
         self.stopped.store(true, Ordering::Release);
@@ -157,9 +172,16 @@ impl MobileAccessState {
         if let Some(trust) = cached.as_ref() {
             return Ok(trust.clone());
         }
-        let trust = Arc::new(Mutex::new(TrustStore::load(
+        let mut store = TrustStore::load(
             crate::library::db::library_dir()?.join("mobile-access.json"),
-        )?));
+        )?;
+        if let Some(notice) = store.take_recovery_notice() {
+            let mut slot = self.restore_error.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(notice);
+            }
+        }
+        let trust = Arc::new(Mutex::new(store));
         *cached = Some(trust.clone());
         Ok(trust)
     }
@@ -207,11 +229,8 @@ impl MobileAccessState {
             .unwrap_or_else(|e| e.into_inner());
         let (pending, devices) = pairing.infos();
         let url = format!("{}/#pair={}", server.core.origin, pairing.invite);
-        let svg = qrcode::QrCode::new(url.as_bytes())
-            .expect("bounded LAN address")
-            .render::<qrcode::render::svg::Color>()
-            .min_dimensions(220, 220)
-            .build();
+        drop(pairing);
+        let svg = server.core.qr_svg_for(&url);
         let remember_devices = trust.lock().unwrap_or_else(|e| e.into_inner()).remember();
         Ok(AccessStatus {
             running: true,
@@ -278,14 +297,22 @@ fn prepare_server(
     app: &tauri::AppHandle,
     state: &MobileAccessState,
     ip: Ipv4Addr,
+    interactive_firewall: bool,
 ) -> Result<Server, String> {
+    // Ensure library.db exists and is migrated to the current schema before the
+    // read-only mobile snapshot loader queries new columns (e.g. after upgrades).
+    crate::library::db::open_library().map_err(|_| "资料库暂时无法读取，请稍后重试".to_string())?;
     let listener = TcpListener::bind((ip, mobile_policy::MOBILE_PORT))
         .map_err(|_| "手机访问端口 22358 无法使用，可能被其它程序占用")?;
     listener
         .set_nonblocking(true)
         .map_err(|_| "手机访问服务无法开启")?;
-    crate::firewall::ensure_mobile_ready()
-        .map_err(|_| "手机访问防火墙授权未完成，请允许系统授权后重试")?;
+    if interactive_firewall {
+        crate::firewall::ensure_mobile_ready()
+            .map_err(|_| "手机访问防火墙授权未完成，请允许系统授权后重试")?;
+    } else {
+        crate::firewall::check_mobile_ready()?;
+    }
     let salt = mobile_policy::random_token();
     let loader: Loader = Arc::new(move || mobile_library::load(&salt));
     let callback = app.clone();
@@ -322,7 +349,11 @@ pub async fn start_mobile_access(app: tauri::AppHandle) -> Result<AccessStatus, 
         if state.status()?.running {
             return state.status();
         }
-        let server = prepare_server(&app, &state, detected_ip()?)?;
+        *state
+            .restore_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let server = prepare_server(&app, &state, detected_ip()?, true)?;
         if let Err(e) = state
             .trust()?
             .lock()
@@ -334,27 +365,36 @@ pub async fn start_mobile_access(app: tauri::AppHandle) -> Result<AccessStatus, 
             return Err(e);
         }
         *state.inner.lock().map_err(|_| "手机访问暂时无法开启")? = Some(server);
-        *state
-            .restore_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
         state.status()
     })
     .await
 }
 
-/// Restore only a previously enabled service; failures remain visible in settings.
+/// Restore only a previously enabled service; never pop up UAC at startup and
+/// hold the lifecycle lock so a concurrent user stop is never overwritten.
 pub fn restore_on_start(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let enabled = app
-            .state::<MobileAccessState>()
-            .trust()
-            .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).enabled());
-        let result = match enabled {
-            Ok(true) => start_mobile_access(app.clone()).await.map(|_| ()),
-            Ok(false) => Ok(()),
-            Err(e) => Err(e),
-        };
+        let app_for_task = app.clone();
+        let result = crate::run_blocking(move || {
+            let state = app_for_task.state::<MobileAccessState>();
+            let _lifecycle = state.lifecycle.lock().map_err(|_| "手机访问暂时无法开启")?;
+            let enabled = state
+                .trust()?
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .enabled();
+            if !enabled || state.status()?.running {
+                return Ok(());
+            }
+            let server = prepare_server(&app_for_task, &state, detected_ip()?, false)?;
+            *state.inner.lock().map_err(|_| "手机访问暂时无法开启")? = Some(server);
+            *state
+                .restore_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            Ok(())
+        })
+        .await;
         if let Err(error) = result {
             *app.state::<MobileAccessState>()
                 .restore_error
@@ -454,7 +494,7 @@ pub async fn refresh_mobile_invite(app: tauri::AppHandle) -> Result<AccessStatus
             .is_some_and(|s| s.core.ip != ip);
         if changed {
             // Prepare the new listener first; a failure keeps the existing service intact.
-            let server = prepare_server(&app, &state, ip)?;
+            let server = prepare_server(&app, &state, ip, true)?;
             state.replace_server(server);
         } else if let Some(server) = state
             .inner
@@ -483,7 +523,7 @@ async fn serve(listener: TcpListener, core: Arc<Core>) {
         .fallback(handle)
         .layer(DefaultBodyLimit::max(2048))
         .with_state(core.clone());
-    let slots = Arc::new(Semaphore::new(32));
+    let slots = Arc::new(Semaphore::new(128));
     let mut workers = JoinSet::new();
     loop {
         tokio::select! {
@@ -676,18 +716,21 @@ async fn route(core: Arc<Core>, peer: SocketAddr, request: Request<Body>) -> Res
         if method != Method::GET && method != Method::HEAD {
             return message(StatusCode::METHOD_NOT_ALLOWED, "仅支持读取资料");
         }
-        let grant = cookie_token(headers).and_then(|token| {
+        let authorized = cookie_token(headers).and_then(|token| {
             core.pairing
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .authorize(token, peer.ip())
+                .authorize_with_status(token, peer.ip())
         });
-        let Some(grant) = grant else {
+        let Some((grant, reconnected)) = authorized else {
             return message(
                 StatusCode::UNAUTHORIZED,
                 "连接已失效，请重新扫码并在电脑确认",
             );
         };
+        if reconnected {
+            (core.changed)(false);
+        }
         if path == "/api/library" && method == Method::GET {
             return match core.library().await {
                 Ok(body) => response(StatusCode::OK, body, "application/json; charset=utf-8"),

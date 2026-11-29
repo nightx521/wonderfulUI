@@ -6,8 +6,10 @@ import { useAccountStore } from '../src/stores/account.ts';
 import { EMPTY_FILTERS } from '../src/utils/filters.ts';
 import type { MatchRecord } from '@wonderful-ui/parser';
 
+const sortableInstances: HTMLElement[] = [];
 vi.mock('sortablejs', () => ({
   default: class SortableMock {
+    constructor(el: HTMLElement) { sortableInstances.push(el); }
     destroy() {}
   },
 }));
@@ -73,6 +75,77 @@ describe('AccountSidebar rename lifecycle', () => {
     expect(rows.map(row => row.get('.account-count').text())).toEqual(['0 / 1', '0 / 1']);
     expect(rows[1]!.classes()).toContain('is-filter-empty');
     expect(rows[1]!.attributes('data-tip')).toContain('0 / 1 条命中');
+    wrapper.unmount();
+  });
+
+  test('keeps real filtered hit counts for accounts with partial_records warnings', () => {
+    const match = {
+      matches_id: 'match-partial',
+      matches_time: new Date('2026-06-15').getTime(),
+      map: { map_id: '/Game/Maps/Ascent/Ascent' },
+      agent: { agent_id: 'agent-a', agent_name: 'Jett' },
+      stats: {
+        kills: 20, deaths: 10, assists: 5, score: 300,
+        has_won: true, mode_name: '', rounds_won: 13, rounds_lost: 8,
+        game_level: '150',
+      },
+      openID: 'partial-acc',
+      mode: 'competitive',
+      minRoundId: 0,
+      gameStartTime: '2026-06-15T10:00:00Z',
+      gameEndTime: '2026-06-15T10:35:00Z',
+      videos: [],
+      career: { hero_name: '捷风', map_name: '亚海悬城', game_mode: '竞技模式' },
+    } satisfies MatchRecord;
+    const wrapper = mount(AccountSidebar, {
+      attachTo: document.body,
+      global: {
+        plugins: [
+          createTestingPinia({
+            createSpy: vi.fn,
+            stubActions: false,
+            initialState: {
+              account: {
+                accounts: [{
+                  openid: 'partial-acc', path: '', matchCount: 1,
+                  error: '{"skipped_records":1}', errorCode: 'partial_records', nick: '示例账户',
+                }],
+                matches: [match],
+                selectedAccountId: '__all__',
+                accountLabels: new Map([['partial-acc', '示例账户']]),
+              },
+              filter: { filters: { ...EMPTY_FILTERS, results: ['win'] } },
+              update: { badge: false, update: null },
+            },
+          }),
+        ],
+      },
+    });
+    const rows = wrapper.findAll('.account[role="option"]');
+    expect(rows[1]!.get('.account-count').text()).toBe('1 / 1');
+    expect(rows[1]!.classes()).not.toContain('is-filter-empty');
+    wrapper.unmount();
+  });
+
+  test('initializes Sortable when accounts arrive after initially empty mount', async () => {
+    sortableInstances.length = 0;
+    const pinia = createTestingPinia({
+      createSpy: vi.fn,
+      stubActions: false,
+      initialState: {
+        account: { accounts: [], matches: [], selectedAccountId: null },
+        filter: { filters: { ...EMPTY_FILTERS } },
+        update: { badge: false, update: null },
+      },
+    });
+    const wrapper = mount(AccountSidebar, { attachTo: document.body, global: { plugins: [pinia] } });
+    await wrapper.vm.$nextTick();
+    expect(sortableInstances).toHaveLength(0);
+
+    useAccountStore().accounts = [{ openid: 'late-a', path: '', matchCount: 2, nick: '后加载' }];
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    expect(sortableInstances).toHaveLength(1);
     wrapper.unmount();
   });
 
