@@ -1,11 +1,11 @@
 use crate::library::model::LibraryLoadResult;
 use crate::library::now_ms;
 use crate::parser::model::{strip_match_rounds, Account, MatchRecord, SnapshotAchievement};
-use rusqlite::{Connection, OptionalExtension, Result};
+use rusqlite::{Connection, OptionalExtension, Result, Transaction, TransactionBehavior};
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 10;
+pub const CURRENT_SCHEMA_VERSION: i64 = 11;
 const LIBRARY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 static MIGRATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -130,11 +130,13 @@ fn schema_is_current(conn: &Connection) -> Result<bool> {
 }
 
 pub fn migrate(conn: &Connection) -> Result<()> {
-    ensure_supported_schema(stored_schema_version(conn)?)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let migration = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let conn = &migration;
+    let previous_version = stored_schema_version(conn)?;
+    ensure_supported_schema(previous_version)?;
     conn.execute_batch(
         r#"
-        PRAGMA foreign_keys = ON;
-
         CREATE TABLE IF NOT EXISTS history_devices (
             id TEXT PRIMARY KEY, label TEXT NOT NULL, source_bytes INTEGER NOT NULL,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -368,12 +370,20 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if previous_version.is_some_and(|version| version < 11) {
+        // Recompute reconnect ranks from the source while keeping verified settlement evidence.
+        conn.execute(
+            "UPDATE accounts SET source_size_bytes = NULL
+             WHERE source_size_bytes IS NOT NULL AND settlements_json NOT IN ('', '{}')",
+            [],
+        )?;
+    }
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value <> excluded.value",
         [CURRENT_SCHEMA_VERSION.to_string()],
     )?;
-    Ok(())
+    migration.commit()
 }
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {

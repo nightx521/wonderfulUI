@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { MatchRecord, VideoItem } from '@wonderful-ui/parser';
 import { matchRank, matchMomentBadges } from '../src/utils/match-badges.ts';
 import { VALORANT_RANKS } from '../src/utils/generated/valorant-ranks.zh-CN.ts';
+import { resolveMatchModeLabel } from '../src/utils/valorant-assets.ts';
 
 function match(patch: Partial<MatchRecord> = {}): MatchRecord {
   return { mode: 'competitive', videos: [], ...patch } as MatchRecord;
@@ -48,6 +49,23 @@ describe('match rank badges', () => {
       expect(rank.sourceSha256).toMatch(/^[a-f0-9]{64}$/);
       expect(rank.image).toMatch(/^\/valorant\/ranks\/v1-[a-f0-9]{64}\.webp$/);
     }
+  });
+
+  test('shows ranks for the same explicit and fallback competitive markers as the mode label', () => {
+    for (const [mode, mode_name] of [
+      [' Competitive ', 'unrated'],
+      ['', ' /Modes/ Competitive_PrimaryAsset.Competitive '],
+      [' \t', '\\Modes\\竞技模式_DataAssetDesktop.竞技模式'],
+    ]) {
+      const record = match({ mode, stats: { mode_name } as MatchRecord['stats'], tier: { tier_before: 11, tier_after: 12 } });
+      expect(resolveMatchModeLabel(record)).toBe('竞技模式');
+      expect(matchRank(record)?.label).toBe('白银三 → 黄金一');
+    }
+    for (const mode of [' CustomGame ', 'unrated']) {
+      const record = match({ mode, stats: { mode_name: '竞技模式' } as MatchRecord['stats'], tier: { tier_before: 12, tier_after: 12 } });
+      expect(matchRank(record)).toBeNull();
+    }
+    expect(matchRank(match({ mode: '', stats: { mode_name: '竞技模式' } as MatchRecord['stats'], tier: { tier_before: 0, tier_after: 0 } }))?.label).toBe('未定级');
   });
 });
 

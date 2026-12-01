@@ -47,7 +47,7 @@ pub(super) fn reconcile(
 }
 
 fn resumed_tier(target: &MatchRecord, fragment: &MatchRecord) -> Option<Value> {
-    if !target.mode.trim().eq_ignore_ascii_case("competitive") {
+    if !is_competitive_match(target) {
         return None;
     }
     let resumed = fragment.extras.get("tier")?;
@@ -59,8 +59,12 @@ fn resumed_tier(target: &MatchRecord, fragment: &MatchRecord) -> Option<Value> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let before = tier.get("tier_before").and_then(rank_code);
+    let mut before = tier.get("tier_before").and_then(rank_code);
     let after = tier.get("tier_after").and_then(rank_code);
+    if before == Some(0) && after == Some(0) && resumed_before > 0 {
+        // A verified continuation can replace a pair of unsettled rank placeholders.
+        before = None;
+    }
     // Preserve the original starting rank and any already recorded transition.
     if before.is_some_and(|code| code != resumed_before)
         || before
@@ -75,6 +79,33 @@ fn resumed_tier(target: &MatchRecord, fragment: &MatchRecord) -> Option<Value> {
     );
     tier.insert("tier_after".into(), Value::from(resumed_after));
     Some(Value::Object(tier))
+}
+
+fn is_competitive_match(record: &MatchRecord) -> bool {
+    let mode = record.mode.trim();
+    if !mode.is_empty() {
+        return mode.eq_ignore_ascii_case("competitive");
+    }
+    // Mirror the GUI's mode path normalization for the stats fallback.
+    let recorded_mode: String = record
+        .stats
+        .mode_name
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | ':' | '-'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let mode_key = ["primaryasset", "dataassetdesktop", "c"]
+        .into_iter()
+        .find_map(|suffix| recorded_mode.strip_suffix(suffix))
+        .unwrap_or(&recorded_mode);
+    matches!(mode_key, "competitive" | "竞技模式")
 }
 
 fn rank_code(value: &Value) -> Option<u32> {
@@ -238,7 +269,9 @@ fn confirmed_end_time<'a>(
         || fragment.matches_time <= target.matches_time
         || (!fragment.map.map_id.is_empty() && fragment.map.map_id != target.map.map_id)
         || (!fragment.agent.agent_id.is_empty() && fragment.agent.agent_id != target.agent.agent_id)
-        || (!fragment.mode.is_empty() && fragment.mode != target.mode)
+        || (!fragment.mode.trim().is_empty()
+            && fragment.mode != target.mode
+            && !(is_competitive_match(target) && is_competitive_match(fragment)))
         || !settlement.agrees_with(&fragment.stats)
     {
         return None;
@@ -260,5 +293,74 @@ fn confirmed_end_time<'a>(
         Some(&settlement.end_time)
     } else {
         Some(&fragment.game_end_time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ranked_match(before: u32, after: u32) -> MatchRecord {
+        let mut record = MatchRecord {
+            mode: "competitive".into(),
+            ..Default::default()
+        };
+        record.extras.insert(
+            "tier".into(),
+            json!({"tier_before": before, "tier_after": after}),
+        );
+        record
+    }
+
+    #[test]
+    fn verified_resume_replaces_zero_placeholders_with_same_rank_or_promotion() {
+        let target = ranked_match(0, 0);
+        for after in [11, 12] {
+            let fragment = ranked_match(11, after);
+            assert_eq!(
+                resumed_tier(&target, &fragment),
+                Some(fragment.extras["tier"].clone())
+            );
+        }
+    }
+
+    #[test]
+    fn verified_resume_preserves_the_unranked_start_of_a_placement() {
+        let fragment = ranked_match(0, 12);
+        assert_eq!(
+            resumed_tier(&ranked_match(0, 0), &fragment),
+            Some(fragment.extras["tier"].clone())
+        );
+    }
+
+    #[test]
+    fn verified_resume_preserves_conflicts_and_existing_transitions() {
+        let fragment = ranked_match(11, 12);
+        for (before, after) in [(10, 10), (11, 10), (0, 10), (10, 0)] {
+            assert_eq!(resumed_tier(&ranked_match(before, after), &fragment), None);
+        }
+    }
+
+    #[test]
+    fn resume_rank_falls_back_to_stats_mode_only_for_a_blank_main_mode() {
+        let mut target = ranked_match(0, 0);
+        let fragment = ranked_match(11, 12);
+        for (mode, recorded_mode) in [
+            (" Competitive ", "unrated"),
+            ("", " /Modes/ Competitive_PrimaryAsset.Competitive "),
+            (" \t", r"\Modes\竞技模式_DataAssetDesktop.竞技模式"),
+        ] {
+            target.mode = mode.into();
+            target.stats.mode_name = recorded_mode.into();
+            assert_eq!(
+                resumed_tier(&target, &fragment),
+                Some(fragment.extras["tier"].clone())
+            );
+        }
+        for mode in [" CustomGame ", "unrated"] {
+            target.mode = mode.into();
+            assert_eq!(resumed_tier(&target, &fragment), None);
+        }
     }
 }

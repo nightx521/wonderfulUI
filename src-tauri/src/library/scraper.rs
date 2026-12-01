@@ -1313,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_recovery_uses_unique_shots_and_survives_full_rescans() {
+    fn reconnect_recovery_uses_unique_shots_across_rescans_and_schema_upgrade() {
         use serde_json::json;
         let dir = std::env::temp_dir().join(format!("wui-reconnect-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1343,15 +1343,16 @@ mod tests {
             json!({"round_id": round, "round_clips": [{"round_sTime": 0, "clip_events": clips}]})
         }).collect();
         let canonical = json!({
-            "matches_id": "complete-id", "openID": "123", "matches_time": 100, "mode": "competitive",
-            "tier": {"tier_before": 13, "tier_after": 13},
+            "matches_id": "complete-id", "openID": "123", "matches_time": 100,
+            "tier": {"tier_before": 0, "tier_after": 0},
             "gameStartTime": "2026-01-01 15:00:00.000", "gameEndTime": "2026-01-01 15:15:00.000",
             "agent": {"agent_id": "fixture-agent", "agent_name": "Clove"},
-            "stats": {"kills": 0, "deaths": 0, "assists": 0, "score": 0, "rounds_won": 0, "rounds_lost": 0, "has_won": false},
+            "stats": {"kills": 0, "deaths": 0, "assists": 0, "score": 0, "rounds_won": 0, "rounds_lost": 0, "has_won": false,
+                "mode_name": "/Modes/Competitive_PrimaryAsset.Competitive"},
             "videos": [{"video_id": "original-video", "video_src": "original.mp4"}]
         });
         let continuation = json!({
-            "matches_id": "", "matches_time": 200, "gameEndTime": "2026-01-01 15:29:59.000",
+            "matches_id": "", "matches_time": 200, "mode": " Competitive ", "gameEndTime": "2026-01-01 15:29:59.000",
             "tier": {"tier_before": "13", "tier_after": 14},
             "stats": stats,
             "videos": [
@@ -1379,7 +1380,7 @@ mod tests {
         let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
         assert_eq!(view.matches.len(), 1);
         assert_eq!(view.matches[0].stats.kills, 16);
-        assert_eq!(view.matches[0].extras["tier"], json!({"tier_before": 13, "tier_after": 13}));
+        assert_eq!(view.matches[0].extras["tier"], json!({"tier_before": 0, "tier_after": 0}));
         assert_eq!(view.matches[0].videos.len(), 1);
         assert_eq!(view.scan_notices[0].missing_match_ids, 1);
 
@@ -1436,6 +1437,49 @@ mod tests {
         assert_eq!((summary.matches_seen, summary.videos_seen, summary.events_seen), (1, 3, 3));
         let fresh = scrape_wonderful_dir_with_mode(&conn, &dir, "test", ScrapeMode::Incremental, None).unwrap();
         assert_eq!(fresh.skipped_accounts, 1);
+
+        // Model a schema-10 index whose source metadata is still fresh and whose
+        // verified continuation was indexed with the original placeholder rank.
+        write_encrypted_fixture(
+            &dir.join("456"),
+            "456",
+            &synthetic_payload("456", "unrelated-match", "unrelated-video").to_string(),
+        );
+        let incremental = || {
+            scrape_wonderful_dir_with_mode(&conn, &dir, "test", ScrapeMode::Incremental, None)
+                .unwrap()
+        };
+        assert_eq!(incremental().skipped_accounts, 1);
+        let raw: String = conn
+            .query_row(
+                "SELECT raw_json FROM matches WHERE id = ?1",
+                ["complete-id"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut old_match: MatchRecord = serde_json::from_str(&raw).unwrap();
+        old_match
+            .extras
+            .insert("tier".into(), json!({"tier_before": 0, "tier_after": 0}));
+        upsert_match(&conn, &old_match, now_ms()).unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '10' WHERE key = 'schema_version'",
+            [],
+        ).unwrap();
+        assert_eq!(incremental().skipped_accounts, 2);
+
+        migrate(&conn).unwrap();
+        let upgraded = incremental();
+        assert_eq!((upgraded.skipped_accounts, upgraded.matches_seen), (1, 1));
+        let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
+        let repaired = view.matches.iter().find(|m| m.matches_id == "complete-id").unwrap();
+        assert_eq!(
+            repaired.extras["tier"],
+            json!({"tier_before": 13, "tier_after": 14})
+        );
+        migrate(&conn).unwrap();
+        assert_eq!(incremental().skipped_accounts, 2);
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

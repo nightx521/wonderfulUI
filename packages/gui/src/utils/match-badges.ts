@@ -1,5 +1,6 @@
 import type { MatchRecord } from '@wonderful-ui/parser';
 import { VALORANT_RANKS, type ValorantRankMetadata } from './generated/valorant-ranks.zh-CN.ts';
+import { isCompetitiveMatch } from './valorant-assets.ts';
 
 const ranks = new Map(VALORANT_RANKS.map(rank => [rank.tier, rank]));
 
@@ -18,7 +19,7 @@ function rankDisplay(value: unknown): RankDisplay {
 }
 
 export function matchRank(match: MatchRecord) {
-  if (match.mode?.trim().toLowerCase() !== 'competitive') return null;
+  if (!isCompetitiveMatch(match)) return null;
   // Native serde flattens extras; the CLI reader keeps unknown fields inside extras.
   // Neither current-account rank nor snapshot's default tier zeros are historical evidence.
   const raw = Object.hasOwn(match, 'tier') ? match.tier : match.extras?.tier;

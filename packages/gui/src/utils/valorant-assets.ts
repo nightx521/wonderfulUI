@@ -195,13 +195,16 @@ export function resolveMatchModeIcon(match: MatchRecord): string | undefined {
   return resolveMatchAssetUrl(match, 'game_mode_icon');
 }
 
+export function isCompetitiveMatch(match: MatchRecord): boolean {
+  const mode = match.mode?.trim().toLowerCase();
+  if (mode) return mode === 'competitive';
+  return ['competitive', '竞技模式'].includes(modePathKey(match.stats?.mode_name ?? ''));
+}
+
 /** ACLOS display label, with canonical metadata when career data is absent. */
 export function resolveMatchModeLabel(match: MatchRecord): string {
   const label = stringValue(match.career?.game_mode);
-  const mode = normalizeText(match.mode ?? '');
-  const recordedMode = modePathKey(match.stats?.mode_name ?? '');
-  if ((!label || normalizeText(label) === 'competitive')
-    && (mode === 'competitive' || (!mode && ['competitive', '竞技模式'].includes(recordedMode)))) {
+  if ((!label || normalizeText(label) === 'competitive') && isCompetitiveMatch(match)) {
     return '竞技模式';
   }
   const canonical = lookupGameModeAsset(match);
