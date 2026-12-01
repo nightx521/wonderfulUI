@@ -121,6 +121,43 @@ describe('DetailView', () => {
     expect(btn.attributes('aria-label')).toBe('这场高光没有事件数据');
   });
 
+  test.each([
+    { missing: ['kills', 'deaths'], kill: '—', death: '—' },
+    { missing: ['kills'], kill: '—', death: '0' },
+    { missing: ['deaths'], kill: '0', death: '—' },
+    { missing: [], kill: '0', death: '0' },
+  ])('event modal uses the match stats missing markers $missing', async ({ missing, kill, death }) => {
+    const match = mkMatch();
+    match.stats = { ...match.stats, kills: 0, deaths: 0, missing_stats: missing };
+    match.videos[0]!.rounds = [{
+      round_id: '1',
+      round_duration: 30_000,
+      round_sTime: 0,
+      round_honors: [],
+      round_clips: [{
+        clip_id: 'fixture-clip',
+        clip_duration: 30_000,
+        clip_sTime: 0,
+        clip_events: [{
+          event_id: 'fixture-shot',
+          event_sTime: 1_000,
+          event_type: 'kill',
+          event_ext: {
+            EventName: 'Shot', EventTime: '2026-06-08 18:01:00', AgentName: match.agent.agent_name,
+            KillerPlayerName: 'fixture-player', KilledPlayerName: 'fixture-opponent',
+            KillerIsMe: 1, KilledIsMe: 0, GetShotRolePart: 1,
+          },
+        }],
+      }],
+    }];
+    const wrapper = await mountDetail(match, { roundsLoaded: true });
+    await wrapper.get('.event-stat-cell').trigger('click');
+    const modal = wrapper.get('[role="dialog"][aria-labelledby="event-list-title"]');
+    expect(modal.get('.event-list-meta-kill').text()).toBe(`击杀 ${kill}`);
+    expect(modal.get('.event-list-meta-death').text()).toBe(`阵亡 ${death}`);
+    wrapper.unmount();
+  });
+
   test('shows a retry action after round loading fails', async () => {
     const wrapper = await mountDetail(mkMatch(), {
       roundsError: '事件数据加载失败，请重试',

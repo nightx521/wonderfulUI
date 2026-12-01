@@ -206,8 +206,8 @@
       :events="eventListEvents"
       :match-label="eventListLabel"
       :game-start-time="match.gameStartTime"
-      :kills="match.stats.kills"
-      :deaths="match.stats.deaths"
+      :kills="statText(match, 'kills')"
+      :deaths="statText(match, 'deaths')"
       @close="onEventListClose"
       @play="onEventListPlay"
     />

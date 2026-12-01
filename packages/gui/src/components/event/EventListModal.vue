@@ -67,8 +67,8 @@ const props = defineProps<{
   events: NormalizedMatchEvent[];
   matchLabel: string;
   gameStartTime?: string;
-  kills?: number;
-  deaths?: number;
+  kills?: string;
+  deaths?: string;
 }>();
 
 const emit = defineEmits<{

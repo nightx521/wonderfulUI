@@ -27,7 +27,7 @@ function mkEvent(overrides: Partial<NormalizedMatchEvent> = {}): NormalizedMatch
   };
 }
 
-function mountModal(events: NormalizedMatchEvent[], extra: { matchLabel?: string; kills?: number; deaths?: number } = {}) {
+function mountModal(events: NormalizedMatchEvent[], extra: { matchLabel?: string; kills?: string; deaths?: string } = {}) {
   return mount(EventListModal, {
     props: {
       events,
@@ -45,7 +45,7 @@ describe('EventListModal', () => {
   });
 
   test('renders kills and deaths when provided', () => {
-    const wrapper = mountModal([mkEvent()], { kills: 20, deaths: 10 });
+    const wrapper = mountModal([mkEvent()], { kills: '20', deaths: '10' });
     expect(wrapper.text()).toContain('击杀 20');
     expect(wrapper.text()).toContain('阵亡 10');
   });
