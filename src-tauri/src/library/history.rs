@@ -362,22 +362,12 @@ fn prepare(database: &Path, videos: &Path, name: &str, conn: &Connection) -> Res
             .collect();
         settlements.retain(|id, _| ids.contains(id.as_str()));
         archive_settlements.insert(openid.clone(), settlements);
-        accounts.push(Account {
-            openid: openid.clone(),
-            path: String::new(),
-            match_count: parsed.matches.len(),
-            nick: snapshot.nick,
-            tag: snapshot.tag,
-            custom_name: None,
-            former_names: snapshot.former_names,
-            achievements: snapshot.achievements,
-            match_details: snapshot.match_details,
-            error: None,
-            error_code: None,
-        });
+        let mut match_count = 0;
         for mut m in parsed.matches {
             if m.matches_id.trim().is_empty() {
-                preview.warnings.push("已跳过缺少对局编号的记录".into());
+                if m.videos.iter().any(|video| video.video_type.trim() != "战技测试") {
+                    preview.warnings.push("已跳过缺少对局编号的记录".into());
+                }
                 continue;
             }
             if !m.open_id.is_empty() && m.open_id != openid {
@@ -402,8 +392,22 @@ fn prepare(database: &Path, videos: &Path, name: &str, conn: &Connection) -> Res
                 merge_videos(previous, &m);
             } else {
                 matches.insert(key, m);
+                match_count += 1;
             }
         }
+        accounts.push(Account {
+            openid,
+            path: String::new(),
+            match_count,
+            nick: snapshot.nick,
+            tag: snapshot.tag,
+            custom_name: None,
+            former_names: snapshot.former_names,
+            achievements: snapshot.achievements,
+            match_details: snapshot.match_details,
+            error: None,
+            error_code: None,
+        });
     }
     if accounts.is_empty() {
         return Err("所有账户均解析失败，请确认导入的是完整的旧 WonderfulDb 文件夹".into());
@@ -823,6 +827,41 @@ mod tests {
     fn count(conn: &Connection, table: &str) -> i64 {
         conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn preview_counts_unique_accepted_matches_and_only_warns_for_actionable_records() {
+        let fixture = Fixture::new();
+        let record = fixture.match_record("fixture-match");
+        let mut training = fixture.match_record("");
+        training.videos[0].video_type = " 战技测试 ".into();
+        training.videos.push(training.videos[0].clone());
+        let mut mixed = training.clone();
+        mixed.videos[0].video_type = "击杀集锦".into();
+        let empty = MatchRecord::default();
+        let mut other_account = fixture.match_record("fixture-conflict");
+        other_account.open_id = "456".into();
+        fixture.write(
+            "123",
+            serde_json::json!({"key_wonderful_list_123": [
+                record, training, empty, mixed, other_account, record
+            ]}),
+            false,
+        );
+        let conn = connection();
+        let draft = prepare(&fixture.db(), &fixture.media(), "合成资料", &conn).unwrap();
+        assert_eq!(
+            draft.preview.warnings,
+            ["已跳过缺少对局编号的记录", "已跳过账号归属冲突的记录"]
+        );
+        assert_eq!(draft.preview.new_matches, 1);
+        assert_eq!(draft.matches.len(), 1);
+        assert_eq!(draft.accounts[0].match_count, 1);
+        persist(&conn, &draft).unwrap();
+        let raw: String = conn
+            .query_row("SELECT raw_json FROM history_accounts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Account>(&raw).unwrap().match_count, 1);
     }
 
     #[test]
