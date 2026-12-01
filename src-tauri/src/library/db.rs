@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Result};
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub const CURRENT_SCHEMA_VERSION: i64 = 10;
 const LIBRARY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 static MIGRATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -115,6 +115,7 @@ fn schema_is_current(conn: &Connection) -> Result<bool> {
         "parse_error_code",
         "match_details_json",
         "former_names_json",
+        "settlements_json",
         "source_size_bytes",
         "source_mtime_ms",
         "snapshot_size_bytes",
@@ -351,6 +352,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
              UPDATE accounts SET source_size_bytes = NULL;
              RELEASE add_account_name_history;",
         )?;
+    }
+    if !column_exists(conn, "accounts", "settlements_json")? {
+        conn.execute("ALTER TABLE accounts ADD COLUMN settlements_json TEXT", [])?;
     }
     if !column_exists(conn, "scrape_jobs", "skipped_accounts")? {
         conn.execute(

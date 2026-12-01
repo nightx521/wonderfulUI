@@ -5,9 +5,11 @@ use crate::library::events::normalize_match_events;
 use crate::library::{now_ms, sha256_hex};
 use crate::parser;
 use crate::parser::model::{MatchRecord, SnapshotAchievement};
+use crate::parser::reader::SnapshotData;
+use crate::parser::settlement::Settlement;
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
@@ -117,50 +119,50 @@ fn snapshot_file_meta(dir: &Path, openid: &str) -> Option<SourceFileMeta> {
     source_file_meta(&dir.join(format!("snapshot{}", openid)))
 }
 
+struct AccountSnapshot {
+    nick: Option<String>,
+    tag: Option<String>,
+    former_names: Option<Vec<String>>,
+    data: SnapshotData,
+    valid: bool,
+    retry: bool,
+}
+
 fn read_snapshot_for_account(
     dir: &Path,
     openid: &str,
     identity: &AclosIdentityIndex,
     log_errors: bool,
-) -> (
-    Option<String>,
-    Option<String>,
-    Option<Vec<String>>,
-    Vec<SnapshotAchievement>,
-    Vec<crate::parser::model::SnapshotMatchDetail>,
-    bool,
-    bool,
-) {
+) -> AccountSnapshot {
     let snapshot_path = dir.join(format!("snapshot{}", openid));
-    let (snap_nick, snap_tag, former_names, achievements, match_details, valid, retry) =
-        match parser::reader::parse_snapshot_db_checked(&snapshot_path, openid) {
-            Ok(data) => (
-                data.nick,
-                data.tag,
-                data.former_names,
-                data.achievements,
-                data.match_details,
-                true,
-                false,
-            ),
-            Err(error) => {
-                let retry = error.code() != "file_missing";
-                if log_errors && retry {
-                    crate::app_log::write(
-                        crate::app_log::LogLevel::Warn,
-                        "snapshot-read",
-                        format!(
-                            "account={openid}; code={}; retaining prior metadata; {error}",
-                            error.code()
-                        ),
-                    );
-                }
-                (None, None, Vec::new(), Vec::new(), Vec::new(), false, retry)
+    let result = parser::reader::parse_snapshot_db_checked(&snapshot_path, openid);
+    let (mut data, valid, retry) = match result {
+        Ok(data) => (data, true, false),
+        Err(error) => {
+            let retry = error.code() != "file_missing";
+            if log_errors && retry {
+                crate::app_log::write(
+                    crate::app_log::LogLevel::Warn,
+                    "snapshot-read",
+                    format!(
+                        "account={openid}; code={}; retaining prior metadata; {error}",
+                        error.code()
+                    ),
+                );
             }
-        };
-    let former_names = snap_nick.as_ref().map(|_| former_names);
-    let (nick, tag) = identity.merge_with_snapshot(openid, snap_nick, snap_tag);
-    (nick, tag, former_names, achievements, match_details, valid, retry)
+            (SnapshotData::default(), false, retry)
+        }
+    };
+    let former_names = data.nick.as_ref().map(|_| std::mem::take(&mut data.former_names));
+    let (nick, tag) = identity.merge_with_snapshot(openid, data.nick.take(), data.tag.take());
+    AccountSnapshot {
+        nick,
+        tag,
+        former_names,
+        data,
+        valid,
+        retry,
+    }
 }
 
 fn upsert_source(conn: &Connection, dir: &Path, now: i64) -> rusqlite::Result<()> {
@@ -295,6 +297,7 @@ fn upsert_account(
     achievements: &[SnapshotAchievement],
     match_details: &[crate::parser::model::SnapshotMatchDetail],
     snapshot_valid: bool,
+    settlements_json: Option<&str>,
     parse_error: Option<&str>,
     parse_error_code: Option<&str>,
     now: i64,
@@ -306,9 +309,9 @@ fn upsert_account(
         "INSERT INTO accounts(
             openid, nick, tag, parse_error, source_id, source_path,
             source_size_bytes, source_mtime_ms, snapshot_size_bytes, snapshot_mtime_ms,
-            last_seen_at, parse_error_code, match_details_json, former_names_json
+            last_seen_at, parse_error_code, match_details_json, former_names_json, settlements_json
          )
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16)
          ON CONFLICT(openid) DO UPDATE SET
            nick = CASE WHEN excluded.former_names_json IS NOT NULL
                             OR (accounts.former_names_json IS NULL AND excluded.nick IS NOT NULL)
@@ -317,6 +320,7 @@ fn upsert_account(
                            OR (accounts.former_names_json IS NULL AND excluded.nick IS NOT NULL)
                       THEN excluded.tag ELSE accounts.tag END,
            former_names_json = COALESCE(excluded.former_names_json, accounts.former_names_json),
+           settlements_json = COALESCE(excluded.settlements_json, accounts.settlements_json),
            parse_error = excluded.parse_error,
            parse_error_code = excluded.parse_error_code,
            match_details_json = CASE WHEN ?14 THEN excluded.match_details_json ELSE accounts.match_details_json END,
@@ -343,6 +347,7 @@ fn upsert_account(
             serde_json::to_string(match_details).unwrap_or_else(|_| "[]".into()),
             snapshot_valid,
             former_names_json,
+            settlements_json,
         ],
     )?;
     if !snapshot_valid {
@@ -446,6 +451,24 @@ fn partial_records_is_cacheable(parse_error: &str) -> bool {
     has_records && conflicts == 0
 }
 
+fn read_cached_settlements(
+    conn: &Connection,
+    openid: &str,
+) -> rusqlite::Result<BTreeMap<String, Settlement>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT settlements_json FROM accounts WHERE openid = ?1",
+            [openid],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(json
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default())
+}
+
 fn account_is_fresh(
     conn: &Connection,
     openid: &str,
@@ -461,7 +484,7 @@ fn account_is_fresh(
                 source_mtime_ms,
                 snapshot_size_bytes,
                 snapshot_mtime_ms,
-                match_details_json
+                match_details_json IS NOT NULL AND settlements_json IS NOT NULL
              FROM accounts
              WHERE openid = ?1 AND source_id = ?2",
             params![openid, ACLOS_SOURCE_ID],
@@ -473,7 +496,7 @@ fn account_is_fresh(
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, Option<i64>>(4)?,
                     row.get::<_, Option<i64>>(5)?,
-                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, bool>(6)?,
                 ))
             },
         )
@@ -486,7 +509,7 @@ fn account_is_fresh(
         source_mtime,
         snapshot_size,
         snapshot_mtime,
-        details,
+        metadata_scanned,
     )) = stored
     else {
         return Ok(false);
@@ -496,7 +519,7 @@ fn account_is_fresh(
             && !(parse_error_code.as_deref() == Some("partial_records")
                 && partial_records_is_cacheable(e))
     });
-    if details.is_none() || error_blocks_skip {
+    if !metadata_scanned || error_blocks_skip {
         return Ok(false);
     }
 
@@ -838,13 +861,8 @@ pub fn scrape_wonderful_dir_with_mode(
         path: std::path::PathBuf,
         source_meta: Option<SourceFileMeta>,
         result: Result<crate::parser::model::WonderfulDbFile, (&'static str, String)>,
-        nick: Option<String>,
-        tag: Option<String>,
-        former_names: Option<Vec<String>>,
-        achievements: Vec<SnapshotAchievement>,
-        match_details: Vec<crate::parser::model::SnapshotMatchDetail>,
+        snapshot: AccountSnapshot,
         snapshot_meta: Option<SourceFileMeta>,
-        snapshot_valid: bool,
     }
 
     let identity_for_parse = Arc::clone(&identity);
@@ -852,7 +870,7 @@ pub fn scrape_wonderful_dir_with_mode(
         .par_iter()
         .map(|&(idx, (openid, path, source_meta))| {
             let snapshot_meta = snapshot_file_meta(dir, openid);
-            let (nick, tag, former_names, achievements, match_details, snapshot_valid, retry_snapshot) =
+            let snapshot =
                 read_snapshot_for_account(dir, openid, identity_for_parse.as_ref(), app.is_some());
             let result = parser::parse_wonderful_db(path, openid)
                 .map_err(|e| (e.code(), format!("parse {}: {}", path.display(), e)));
@@ -860,15 +878,10 @@ pub fn scrape_wonderful_dir_with_mode(
                 idx,
                 openid: openid.clone(),
                 path: path.clone(),
-                source_meta: if retry_snapshot { None } else { *source_meta },
+                source_meta: if snapshot.retry { None } else { *source_meta },
                 result,
-                nick,
-                tag,
-                former_names,
-                achievements,
-                match_details,
+                snapshot,
                 snapshot_meta,
-                snapshot_valid,
             }
         })
         .collect();
@@ -918,9 +931,23 @@ pub fn scrape_wonderful_dir_with_mode(
         let pa = &mut parsed[pi];
         pi += 1;
         let mut validation = RecordValidation::default();
+        let mut settlements_json = None;
         if let Ok(file) = &mut pa.result {
-            match validate_account_records(conn, &pa.openid, &mut file.matches) {
-                Ok(report) => validation = report,
+            let result = (|| -> rusqlite::Result<_> {
+                let mut settlements = read_cached_settlements(conn, &pa.openid)?;
+                settlements.append(&mut pa.snapshot.data.settlements);
+                super::reconnect::reconcile(conn, &pa.openid, &mut file.matches, &settlements)?;
+                let validation = validate_account_records(conn, &pa.openid, &mut file.matches)?;
+                let ids: HashSet<_> = file.matches.iter().map(|m| m.matches_id.as_str()).collect();
+                settlements.retain(|id, _| ids.contains(id.as_str()));
+                let json = serde_json::to_string(&settlements).expect("settlements are serializable");
+                Ok((validation, json))
+            })();
+            match result {
+                Ok((report, json)) => {
+                    validation = report;
+                    settlements_json = Some(json);
+                }
                 Err(error) => {
                     let message = format!("validate account records: {error}");
                     mark_scrape_job_failed(conn, &job_id, &message);
@@ -955,7 +982,7 @@ pub fn scrape_wonderful_dir_with_mode(
                     // Empty sources can clear stale matches while retaining verified
                     // names and user preferences for the next recording.
                     if file.matches.is_empty() && partial_error.is_none() {
-                        let has_name = pa.nick.is_some()
+                        let has_name = pa.snapshot.nick.is_some()
                             || tx.query_row(
                                 "SELECT EXISTS(
                                    SELECT 1 FROM account_preferences WHERE openid = ?1
@@ -975,12 +1002,13 @@ pub fn scrape_wonderful_dir_with_mode(
                                 &pa.path,
                                 pa.source_meta,
                                 pa.snapshot_meta,
-                                pa.nick.clone(),
-                                pa.tag.clone(),
-                                pa.former_names.as_deref(),
-                                &pa.achievements,
-                                &pa.match_details,
-                                pa.snapshot_valid,
+                                pa.snapshot.nick.clone(),
+                                pa.snapshot.tag.clone(),
+                                pa.snapshot.former_names.as_deref(),
+                                &pa.snapshot.data.achievements,
+                                &pa.snapshot.data.match_details,
+                                pa.snapshot.valid,
+                                settlements_json.as_deref(),
                                 None,
                                 None,
                                 now,
@@ -999,12 +1027,13 @@ pub fn scrape_wonderful_dir_with_mode(
                         &pa.path,
                         pa.source_meta,
                         pa.snapshot_meta,
-                        pa.nick.clone(),
-                        pa.tag.clone(),
-                        pa.former_names.as_deref(),
-                        &pa.achievements,
-                        &pa.match_details,
-                        pa.snapshot_valid,
+                        pa.snapshot.nick.clone(),
+                        pa.snapshot.tag.clone(),
+                        pa.snapshot.former_names.as_deref(),
+                        &pa.snapshot.data.achievements,
+                        &pa.snapshot.data.match_details,
+                        pa.snapshot.valid,
+                        settlements_json.as_deref(),
                         partial_error.as_deref(),
                         partial_error.as_ref().map(|_| "partial_records"),
                         now,
@@ -1146,12 +1175,13 @@ pub fn scrape_wonderful_dir_with_mode(
                         &pa.path,
                         pa.source_meta,
                         pa.snapshot_meta,
-                        pa.nick.clone(),
-                        pa.tag.clone(),
-                        pa.former_names.as_deref(),
-                        &pa.achievements,
-                        &pa.match_details,
-                        pa.snapshot_valid,
+                        pa.snapshot.nick.clone(),
+                        pa.snapshot.tag.clone(),
+                        pa.snapshot.former_names.as_deref(),
+                        &pa.snapshot.data.achievements,
+                        &pa.snapshot.data.match_details,
+                        pa.snapshot.valid,
+                        settlements_json.as_deref(),
                         Some(e.as_str()),
                         Some(code),
                         now,
@@ -1280,6 +1310,105 @@ mod tests {
             "matches_id":match_id,"openID":openid,
             "videos":[{"video_id":video_id,"video_src":""}]
         }]})
+    }
+
+    #[test]
+    fn reconnect_recovery_uses_unique_shots_and_survives_full_rescans() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("wui-reconnect-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_memory_for_test().unwrap();
+        migrate(&conn).unwrap();
+
+        let stats = json!({
+            "kills": 16, "deaths": 8, "assists": 4, "score": 270,
+            "rounds_won": 13, "rounds_lost": 9, "has_won": true
+        });
+        let shots = [
+            ("2026-01-01 15:17:12.102", 9, "opponent-a"),
+            ("2026-01-01 15:17:32.124", 9, "opponent-b"),
+            ("2026-01-01 15:19:09.382", 10, "opponent-c"),
+        ].map(|(time, round, victim)| json!({
+            "EventName": "Shot", "OpenID": "123", "RoleID": "local-role",
+            "AgentName": "Clove", "AgentID": "fixture-agent", "ShootRoleID": "local-role",
+            "KilledRoleID": victim, "RoundID": round, "EventTime": time,
+            "KillerPlayerName": "Fixture", "KilledPlayerName": victim,
+            "KillerIsMe": 1, "KilledIsMe": 0, "GetShotRolePart": 1
+        }));
+        let rounds: Vec<_> = [(9, &shots[..2]), (10, &shots[2..])].iter().map(|(round, events)| {
+            let clips: Vec<_> = events.iter().enumerate().map(|(index, event)| json!({
+                "event_id": format!("{round}-{index}"), "event_sTime": 5000 + index * 1000,
+                "event_type": "kill", "event_ext": event
+            })).collect();
+            json!({"round_id": round, "round_clips": [{"round_sTime": 0, "clip_events": clips}]})
+        }).collect();
+        let canonical = json!({
+            "matches_id": "complete-id", "openID": "123", "matches_time": 100, "mode": "competitive",
+            "tier": {"tier_before": 13, "tier_after": 13},
+            "gameStartTime": "2026-01-01 15:00:00.000", "gameEndTime": "2026-01-01 15:15:00.000",
+            "agent": {"agent_id": "fixture-agent", "agent_name": "Clove"},
+            "stats": {"kills": 0, "deaths": 0, "assists": 0, "score": 0, "rounds_won": 0, "rounds_lost": 0, "has_won": false},
+            "videos": [{"video_id": "original-video", "video_src": "original.mp4"}]
+        });
+        let continuation = json!({
+            "matches_id": "", "matches_time": 200, "gameEndTime": "2026-01-01 15:29:59.000",
+            "tier": {"tier_before": "13", "tier_after": 14},
+            "stats": stats,
+            "videos": [
+                {"video_id": "resumed-kills", "video_src": "kills.mp4", "video_type": "击杀集锦",
+                 "video_duration": 15000, "rounds": rounds},
+                {"video_id": "resumed-moment", "video_src": "moment.mp4", "video_type": "段位晋级"}
+            ]
+        });
+        let result = |id: &str| json!({
+            "matches_id": id, "matches_time": 300, "stats": stats,
+            "snapshot": {"ss_type": "match", "ss_achieve_type": "mvp", "ss_kill_infos": shots,
+                "ss_tier_data": {"tier_before": 0, "tier_after": 0},
+                "ss_result_infos": {"GameID": id, "OpenID": "123", "HasWon": 1, "IsDraw": 0,
+                    "EventTime": "2026-01-01 15:30:00.000", "KDA": "16/8/4", "Score": "13:9", "Points": "270"}}
+        });
+        let source = dir.join("123");
+        let snapshot = dir.join("snapshot123");
+        let source_bytes = write_encrypted_fixture(
+            &source, "123", &json!({"key_wonderful_list_123": [canonical, continuation]}).to_string(),
+        );
+        let good_snapshot = json!({"key_snapshot_list123": [result("complete-id")]});
+        let ambiguous_snapshot = json!({"key_snapshot_list123": [result("complete-id"), result("other-id")]});
+        write_encrypted_fixture(&snapshot, "123", &ambiguous_snapshot.to_string());
+        scrape_wonderful_dir(&conn, &dir, "test").unwrap();
+        let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
+        assert_eq!(view.matches.len(), 1);
+        assert_eq!(view.matches[0].stats.kills, 16);
+        assert_eq!(view.matches[0].extras["tier"], json!({"tier_before": 13, "tier_after": 13}));
+        assert_eq!(view.matches[0].videos.len(), 1);
+        assert_eq!(view.scan_notices[0].missing_match_ids, 1);
+
+        let snapshot_bytes = write_encrypted_fixture(&snapshot, "123", &good_snapshot.to_string());
+        conn.execute("UPDATE accounts SET settlements_json = NULL", []).unwrap();
+        for mode in [ScrapeMode::Incremental, ScrapeMode::Full] {
+            let summary = scrape_wonderful_dir_with_mode(&conn, &dir, "test", mode, None).unwrap();
+            assert_eq!((summary.matches_seen, summary.videos_seen, summary.events_seen), (1, 3, 3));
+            let view = crate::library::db::load_library_view(&conn, "fixture").unwrap();
+            let m = &view.matches[0];
+            assert_eq!(m.matches_id, "complete-id");
+            assert_eq!((m.stats.kills, m.stats.deaths, m.stats.assists, m.stats.score), (16, 8, 4, 270));
+            assert_eq!((m.stats.rounds_won, m.stats.rounds_lost, m.stats.has_won), (13, 9, true));
+            assert_eq!(m.game_end_time, "2026-01-01 15:30:00.000");
+            assert_eq!(m.extras["tier"], json!({"tier_before": 13, "tier_after": 14}));
+            assert_eq!(m.videos.len(), 3);
+            assert!(view.scan_notices.is_empty());
+            let events: i64 = conn.query_row("SELECT count(*) FROM events", [], |row| row.get(0)).unwrap();
+            assert_eq!(events, 3);
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(std::fs::read(&snapshot).unwrap(), snapshot_bytes);
+
+        std::fs::remove_file(&snapshot).unwrap();
+        let summary = scrape_wonderful_dir(&conn, &dir, "test").unwrap();
+        assert_eq!((summary.matches_seen, summary.videos_seen, summary.events_seen), (1, 3, 3));
+        let fresh = scrape_wonderful_dir_with_mode(&conn, &dir, "test", ScrapeMode::Incremental, None).unwrap();
+        assert_eq!(fresh.skipped_accounts, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1993,9 +2122,10 @@ mod tests {
         migrate(&conn).expect("migration succeeds");
         conn.execute(
             "INSERT INTO accounts(
-                openid, source_id, source_path, source_size_bytes, source_mtime_ms, last_seen_at, match_details_json
+                openid, source_id, source_path, source_size_bytes, source_mtime_ms,
+                last_seen_at, match_details_json, settlements_json
              )
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, '[]')",
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, '[]', '{}')",
             params![
                 "1234567890",
                 ACLOS_SOURCE_ID,

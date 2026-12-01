@@ -8,5 +8,6 @@ pub mod error;
 pub mod hex;
 pub mod model;
 pub mod reader;
+pub(crate) mod settlement;
 
 pub use reader::{parse_snapshot_db, parse_wonderful_db};

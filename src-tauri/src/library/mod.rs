@@ -3,6 +3,7 @@ pub mod db;
 pub mod events;
 pub mod history;
 pub mod model;
+mod reconnect;
 pub mod scraper;
 pub mod warning_ack;
 pub mod stats;

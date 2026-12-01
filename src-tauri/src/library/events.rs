@@ -357,7 +357,7 @@ fn is_within_match_window(event_time: &str, m: &MatchRecord) -> bool {
     event_ms >= start_ms - EVENT_TIME_TOLERANCE_MS && event_ms <= end_ms + EVENT_TIME_TOLERANCE_MS
 }
 
-fn parse_acl_local_time_ms(value: &str) -> Option<i64> {
+pub(super) fn parse_acl_local_time_ms(value: &str) -> Option<i64> {
     let s = value.trim();
     if s.len() < 19 {
         return None;

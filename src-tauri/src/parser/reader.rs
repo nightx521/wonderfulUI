@@ -20,6 +20,8 @@ use crate::parser::hex::decode_hex;
 use crate::parser::model::{
     MatchRecord, SnapshotAchievement, SnapshotMatchDetail, WonderfulDbFile,
 };
+use crate::parser::settlement::Settlement;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Parse a WonderfulDb file. `openid` is the file name without path
@@ -99,6 +101,7 @@ pub struct SnapshotData {
     pub former_names: Vec<String>,
     pub achievements: Vec<SnapshotAchievement>,
     pub match_details: Vec<SnapshotMatchDetail>,
+    pub(crate) settlements: BTreeMap<String, Settlement>,
 }
 
 /// Parse the per-account `snapshot<openid>` file. Same AES scheme as
@@ -144,9 +147,11 @@ pub fn parse_snapshot_db_checked(path: &Path, openid: &str) -> Result<SnapshotDa
     let mut achievements: Vec<SnapshotAchievement> = Vec::new();
     let mut match_details = std::collections::BTreeMap::<String, (i64, SnapshotMatchDetail)>::new();
 
+    let mut settlements = BTreeMap::<String, (i64, Settlement)>::new();
+
     for rec in list {
-        let snap = rec.get("snapshot").and_then(|v| v.as_object());
-        let Some(snap) = snap else { continue };
+        let Some(snapshot) = rec.get("snapshot") else { continue };
+        let Some(snap) = snapshot.as_object() else { continue };
         let rec_time = rec
             .get("matches_time")
             .filter(|v| !v.is_null())
@@ -168,6 +173,11 @@ pub fn parse_snapshot_db_checked(path: &Path, openid: &str) -> Result<SnapshotDa
         }
         let mid = rec.get("matches_id").and_then(|v| v.as_str()).unwrap_or("");
         if !mid.is_empty() {
+            if settlements.get(mid).is_none_or(|(time, _)| rec_time > *time) {
+                if let Some(settlement) = Settlement::from_snapshot(rec, snapshot, openid, mid) {
+                    settlements.insert(mid.into(), (rec_time, settlement));
+                }
+            }
             let achv = snap.get("ss_achieve_type").and_then(|v| v.as_str());
             let is_match = snap.get("ss_type").and_then(|v| v.as_str()) == Some("match");
             let achievement = match achv {
@@ -261,10 +271,14 @@ pub fn parse_snapshot_db_checked(path: &Path, openid: &str) -> Result<SnapshotDa
             .into_values()
             .map(|(_, detail)| detail)
             .collect(),
+        settlements: settlements
+            .into_iter()
+            .map(|(id, (_, settlement))| (id, settlement))
+            .collect(),
     })
 }
 
-fn snapshot_bool(value: &serde_json::Value) -> Option<bool> {
+pub(super) fn snapshot_bool(value: &serde_json::Value) -> Option<bool> {
     match value {
         serde_json::Value::Bool(b) => Some(*b),
         serde_json::Value::Number(n) if n.as_i64() == Some(0) => Some(false),
