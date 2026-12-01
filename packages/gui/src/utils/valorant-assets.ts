@@ -87,10 +87,17 @@ export function lookupAgentAsset(
 }
 
 export function lookupGameModeAsset(match: MatchRecord): GameModeAsset | undefined {
+  const sourcePath = match.stats?.mode_name?.trim().replace(/\\/g, '/') ?? '';
+  const sourceMode = modePathKey(sourcePath);
+  // CustomGame is a room type. Its structured game-mode path can still name a gameplay mode.
+  const customPlaylist = sourceMode === 'customgame'
+    ? /^\/Game\/GameModes\/(?:[^/]+\/)*([^/]+)\/CustomGame(?:\.[^/]*)?$/i.exec(sourcePath)?.[1]
+    : undefined;
   const candidates = [
-    modePathKey(match.stats?.mode_name ?? ''),
+    sourceMode,
     normalizeText(match.mode ?? ''),
     normalizeText(stringValue(match.career?.game_mode) ?? ''),
+    normalizeText(customPlaylist ?? ''),
   ];
   for (const candidate of candidates) {
     if (!candidate) continue;
@@ -191,6 +198,12 @@ export function resolveMatchModeIcon(match: MatchRecord): string | undefined {
 /** ACLOS display label, with canonical metadata when career data is absent. */
 export function resolveMatchModeLabel(match: MatchRecord): string {
   const label = stringValue(match.career?.game_mode);
+  const mode = normalizeText(match.mode ?? '');
+  const recordedMode = modePathKey(match.stats?.mode_name ?? '');
+  if ((!label || normalizeText(label) === 'competitive')
+    && (mode === 'competitive' || (!mode && ['competitive', '竞技模式'].includes(recordedMode)))) {
+    return '竞技模式';
+  }
   const canonical = lookupGameModeAsset(match);
   if (canonical && (!label || label === canonical.en)) return canonical.cn;
   return label ?? canonical?.cn ?? '';

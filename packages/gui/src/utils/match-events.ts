@@ -37,8 +37,8 @@ export function normalizeMatchEvents(m: MatchRecord): NormalizedMatchEvent[] {
   for (const v of m.videos) {
     if (!v.rounds) continue;
     v.rounds.forEach((round, roundIdx) => {
-      round.round_clips.forEach(clip => {
-        clip.clip_events.forEach(ev => {
+      (round.round_clips ?? []).forEach(clip => {
+        (clip.clip_events ?? []).forEach(ev => {
           const state = resolveClipEventState(m, v, round, clip, ev, roundIdx);
           if (state.kind !== 'montage' && state.kind !== 'moment') return;
           const eventType = state.eventType;
@@ -94,8 +94,8 @@ export function eventMarkersForVideo(video: VideoItem, m: MatchRecord): EventMar
   if (!video.rounds) return [];
 
   video.rounds.forEach((round, roundIdx) => {
-    round.round_clips.forEach(clip => {
-      clip.clip_events.forEach(ev => {
+    (round.round_clips ?? []).forEach(clip => {
+      (clip.clip_events ?? []).forEach(ev => {
         const state = resolveClipEventState(m, video, round, clip, ev, roundIdx);
         if (state.kind !== 'montage' && state.kind !== 'moment') return;
 

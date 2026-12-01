@@ -3,8 +3,9 @@ use super::{db, now_ms, sha256_hex};
 use crate::parser::{
     model::{Account, MatchRecord, VideoItem},
     parse_snapshot_db, parse_wonderful_db,
+    settlement::{merge_settlements, Settlement},
 };
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -48,6 +49,7 @@ struct Draft {
     device_id: String,
     name: String,
     accounts: Vec<Account>,
+    settlements: BTreeMap<String, BTreeMap<String, Settlement>>,
     matches: Vec<MatchRecord>,
     source_bytes: u64,
     preview: Preview,
@@ -314,21 +316,23 @@ fn prepare(database: &Path, videos: &Path, name: &str, conn: &Connection) -> Res
     };
     let mut accounts = Vec::new();
     let mut matches = BTreeMap::new();
-    let mut source_bytes = 0;
-    // Fingerprint source contents rather than paths or labels. Different computers
-    // with the same account remain distinguishable; a moved archive is idempotent.
+    let mut source_bytes: u64 = sources.iter().map(|(_, _, bytes)| bytes).sum();
+    if source_bytes > MAX_SOURCE_BYTES {
+        return Err("数据文件超过导入大小限制（128 MB）".into());
+    }
+    // Keep the existing archive identity so moved folders and reimports remain idempotent.
     let mut fingerprint = String::new();
-    for (openid, path, bytes) in sources {
-        source_bytes += bytes;
-        if source_bytes > MAX_SOURCE_BYTES {
-            return Err("数据文件超过导入大小限制（128 MB）".into());
-        }
-        let source = std::fs::read(&path).map_err(|_| "数据文件无法读取")?;
+    for (openid, path, _) in &sources {
+        let source = std::fs::read(path).map_err(|_| "数据文件无法读取")?;
         fingerprint.push_str(&format!(
             "{openid}:{};",
             sha256_hex(&String::from_utf8_lossy(&source))
         ));
-        let parsed = match parse_wonderful_db(&path, &openid) {
+    }
+    let device_id = format!("import:{}", sha256_hex(&fingerprint));
+    let mut archive_settlements = BTreeMap::new();
+    for (openid, path, _) in sources {
+        let mut parsed = match parse_wonderful_db(&path, &openid) {
             Ok(p) => p,
             Err(_) => {
                 preview.failed_accounts += 1;
@@ -347,6 +351,17 @@ fn prepare(database: &Path, videos: &Path, name: &str, conn: &Connection) -> Res
             }
             _ => Default::default(),
         };
+        let mut settlements = read_archive_settlements(conn, &device_id, &openid)
+            .map_err(|_| "历史结算资料无法读取")?;
+        merge_settlements(&mut settlements, snapshot.settlements);
+        super::reconnect::reconcile(None, &openid, &mut parsed.matches, &settlements)
+            .map_err(|_| "重连结算资料无法核对")?;
+        let ids: std::collections::HashSet<_> = parsed.matches.iter()
+            .filter(|record| !record.matches_id.trim().is_empty())
+            .map(|record| record.matches_id.as_str())
+            .collect();
+        settlements.retain(|id, _| ids.contains(id.as_str()));
+        archive_settlements.insert(openid.clone(), settlements);
         accounts.push(Account {
             openid: openid.clone(),
             path: String::new(),
@@ -363,6 +378,10 @@ fn prepare(database: &Path, videos: &Path, name: &str, conn: &Connection) -> Res
         for mut m in parsed.matches {
             if m.matches_id.trim().is_empty() {
                 preview.warnings.push("已跳过缺少对局编号的记录".into());
+                continue;
+            }
+            if !m.open_id.is_empty() && m.open_id != openid {
+                preview.warnings.push("已跳过账号归属冲突的记录".into());
                 continue;
             }
             m.open_id = openid.clone();
@@ -404,17 +423,34 @@ fn prepare(database: &Path, videos: &Path, name: &str, conn: &Connection) -> Res
     }
     preview.warnings.sort();
     preview.warnings.dedup();
-    let device_id = format!("import:{}", sha256_hex(&fingerprint));
     Ok(Draft {
         device_id,
         name: name.into(),
         accounts,
+        settlements: archive_settlements,
         matches: matches.into_values().collect(),
         source_bytes,
         preview,
         created_at: now_ms(),
     })
 }
+fn read_archive_settlements(
+    conn: &Connection,
+    device_id: &str,
+    openid: &str,
+) -> rusqlite::Result<BTreeMap<String, Settlement>> {
+    let raw: Option<String> = conn.query_row(
+        "SELECT raw_json FROM history_accounts WHERE device_id=?1 AND openid=?2",
+        [device_id, openid],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|mut account| account.get_mut("reconnectSettlements").map(serde_json::Value::take))
+        .and_then(|evidence| serde_json::from_value(evidence).ok())
+        .unwrap_or_default())
+}
+
 fn persist(conn: &Connection, draft: &Draft) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
@@ -422,10 +458,15 @@ fn persist(conn: &Connection, draft: &Draft) -> rusqlite::Result<()> {
         ON CONFLICT(id) DO UPDATE SET label=excluded.label,source_bytes=excluded.source_bytes,updated_at=excluded.updated_at",
         params![draft.device_id, draft.name, draft.source_bytes, now])?;
     for a in &draft.accounts {
+        let mut raw = serde_json::to_value(a).expect("account is serializable");
+        if let Some(settlements) = draft.settlements.get(&a.openid).filter(|items| !items.is_empty()) {
+            raw["reconnectSettlements"] = serde_json::to_value(settlements)
+                .expect("settlements are serializable");
+        }
         tx.execute(
             "INSERT INTO history_accounts(device_id,openid,raw_json) VALUES(?1,?2,?3)
             ON CONFLICT(device_id,openid) DO UPDATE SET raw_json=excluded.raw_json",
-            params![draft.device_id, a.openid, serde_json::to_string(a).unwrap()],
+            params![draft.device_id, a.openid, raw.to_string()],
         )?;
     }
     for m in &draft.matches {

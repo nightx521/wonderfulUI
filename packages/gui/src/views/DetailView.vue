@@ -205,6 +205,7 @@
       v-if="eventListVisible && match"
       :events="eventListEvents"
       :match-label="eventListLabel"
+      :game-start-time="match.gameStartTime"
       :kills="match.stats.kills"
       :deaths="match.stats.deaths"
       @close="onEventListClose"

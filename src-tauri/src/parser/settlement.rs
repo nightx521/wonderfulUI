@@ -2,7 +2,7 @@ use crate::parser::model::MatchStats;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A final result verified against the account and match identifiers in the
 /// result event. Shot keys are for local reconciliation, never sent over IPC.
@@ -19,7 +19,35 @@ pub(crate) struct Settlement {
     pub shots: BTreeSet<String>,
 }
 
+pub(crate) fn merge_settlements(
+    cached: &mut BTreeMap<String, Settlement>,
+    fresh: BTreeMap<String, Settlement>,
+) {
+    for (id, mut settlement) in fresh {
+        if let Some(previous) = cached.remove(&id) {
+            settlement.retain_compatible_evidence(previous);
+        }
+        cached.insert(id, settlement);
+    }
+}
+
 impl Settlement {
+    pub fn retain_compatible_evidence(&mut self, previous: Self) {
+        if self.end_time == previous.end_time
+            && (self.kills, self.deaths, self.assists, self.score)
+                == (
+                    previous.kills,
+                    previous.deaths,
+                    previous.assists,
+                    previous.score,
+                )
+            && (self.rounds_won, self.rounds_lost, self.has_won)
+                == (previous.rounds_won, previous.rounds_lost, previous.has_won)
+        {
+            self.shots.extend(previous.shots);
+        }
+    }
+
     pub fn from_snapshot(
         record: &Value,
         snapshot: &Value,

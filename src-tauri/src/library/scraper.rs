@@ -6,7 +6,7 @@ use crate::library::{now_ms, sha256_hex};
 use crate::parser;
 use crate::parser::model::{MatchRecord, SnapshotAchievement};
 use crate::parser::reader::SnapshotData;
-use crate::parser::settlement::Settlement;
+use crate::parser::settlement::{merge_settlements, Settlement};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -935,8 +935,8 @@ pub fn scrape_wonderful_dir_with_mode(
         if let Ok(file) = &mut pa.result {
             let result = (|| -> rusqlite::Result<_> {
                 let mut settlements = read_cached_settlements(conn, &pa.openid)?;
-                settlements.append(&mut pa.snapshot.data.settlements);
-                super::reconnect::reconcile(conn, &pa.openid, &mut file.matches, &settlements)?;
+                merge_settlements(&mut settlements, std::mem::take(&mut pa.snapshot.data.settlements));
+                super::reconnect::reconcile(Some(conn), &pa.openid, &mut file.matches, &settlements)?;
                 let validation = validate_account_records(conn, &pa.openid, &mut file.matches)?;
                 let ids: HashSet<_> = file.matches.iter().map(|m| m.matches_id.as_str()).collect();
                 settlements.retain(|id, _| ids.contains(id.as_str()));
@@ -1402,6 +1402,34 @@ mod tests {
         }
         assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
         assert_eq!(std::fs::read(&snapshot).unwrap(), snapshot_bytes);
+
+        let mut compact_snapshot = good_snapshot.clone();
+        compact_snapshot["key_snapshot_list123"][0]["snapshot"]["ss_kill_infos"] = json!([]);
+
+        let history = crate::library::history::ImportState::default();
+        let history_conn = open_memory_for_test().unwrap();
+        migrate(&history_conn).unwrap();
+        let media = dir.join("media");
+        std::fs::create_dir(&media).unwrap();
+        for name in ["original.mp4", "kills.mp4", "moment.mp4"] {
+            std::fs::write(media.join(name), b"fixture").unwrap();
+        }
+        let db_token = history.select("database".into(), dir.clone()).unwrap();
+        let video_token = history.select("videos".into(), media).unwrap();
+        for snapshot_state in [good_snapshot, compact_snapshot] {
+            write_encrypted_fixture(&snapshot, "123", &snapshot_state.to_string());
+            let current = scrape_wonderful_dir(&conn, &dir, "test").unwrap();
+            assert_eq!((current.matches_seen, current.videos_seen, current.events_seen), (1, 3, 3));
+            let draft = history.preview(&db_token.token, &video_token.token, "Fixture", &history_conn).unwrap();
+            assert_eq!(draft.found_videos, 3);
+            history.commit(&draft.token, &history_conn).unwrap();
+            let imported = crate::library::db::load_library_view(&history_conn, "fixture").unwrap();
+            assert_eq!(imported.matches.len(), 1);
+            assert_eq!(imported.matches[0].stats.kills, 16);
+            assert_eq!(imported.matches[0].extras["tier"], json!({"tier_before": 13, "tier_after": 14}));
+            assert_eq!(imported.matches[0].videos.len(), 3);
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
 
         std::fs::remove_file(&snapshot).unwrap();
         let summary = scrape_wonderful_dir(&conn, &dir, "test").unwrap();

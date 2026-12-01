@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { MatchRecord, VideoItem } from '@wonderful-ui/parser';
-import { normalizeMatchEvents as flattenMatchEvents } from '../src/utils/match-events.ts';
+import { eventMarkersForVideo, normalizeMatchEvents as flattenMatchEvents } from '../src/utils/match-events.ts';
 
 function strictMatch(videos: VideoItem[], agentName = 'Cypher'): MatchRecord {
   return {
@@ -83,6 +83,19 @@ describe('flattenMatchEvents', () => {
     expect(events[0]!.playbackSeekMs).toBe(500);
     expect(events[0]!.isHeadshot).toBe(true);
     expect(events[0]!.assistNum).toBe(2);
+  });
+
+  test('handles omitted arrays from serialization without losing other events or markers', () => {
+    const complete = video('v1', '击杀集锦', [event('e1', 'kill', 2500)]);
+    const source = JSON.parse(JSON.stringify(complete)) as VideoItem;
+    const rounds = source.rounds!;
+    const round = rounds[0]!;
+    round.round_clips.unshift({ clip_id: 'empty' } as typeof round.round_clips[number]);
+    rounds.unshift({ round_id: 'empty' } as typeof round);
+    const match = strictMatch([source]);
+
+    expect(flattenMatchEvents(match)).toHaveLength(1);
+    expect(eventMarkersForVideo(source, match)).toHaveLength(1);
   });
 
   test('deduped kill events prefer the kill montage over a moment duplicate', () => {

@@ -9,7 +9,7 @@
     @keydown.enter.prevent="openPlay"
     @keydown.space.prevent="openPlay"
   >
-    <span class="event-list-col-time">{{ fmtMs(event.timeMs) }}</span>
+    <span class="event-list-col-time">{{ displayTimeMs === undefined ? '—' : fmtMs(displayTimeMs) }}</span>
     <span class="event-list-col-type" :class="`event-list-type-${event.type}`">
       <WIcon v-if="event.type === 'kill'" icon="ph:crosshair" :size="11" />
       <WIcon v-else icon="ph:skull" :size="11" />
@@ -30,6 +30,7 @@ import type { VideoItem } from '@wonderful-ui/parser';
 
 const props = defineProps<{
   event: NormalizedMatchEvent;
+  displayTimeMs?: number;
 }>();
 
 const emit = defineEmits<{

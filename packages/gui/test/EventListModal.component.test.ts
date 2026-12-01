@@ -62,6 +62,32 @@ describe('EventListModal', () => {
     expect(wrapper.text()).toContain('敌人乙');
   });
 
+  test('sorts by elapsed match time in either direction and keeps the clip seek target', async () => {
+    const earlier = mkEvent({
+      playerName: 'Earlier',
+      video: mkVideo('before-reconnect'),
+      playbackSeekMs: 90000,
+      rawEvent: { ...mkEvent().rawEvent, event_ext: { EventTime: '2026-01-01 20:02:00.000' } },
+    });
+    const later = mkEvent({
+      playerName: 'Later',
+      video: mkVideo('after-reconnect'),
+      playbackSeekMs: 3000,
+      rawEvent: { ...mkEvent().rawEvent, event_ext: { EventTime: '2026-01-01 20:18:03.123' } },
+    });
+    const wrapper = mountModal([later, earlier]);
+    await wrapper.setProps({ gameStartTime: '2026-01-01 20:00:00.000' });
+    const displayedTimes = () => wrapper.findAll('[role="button"] .event-list-col-time').map(row => row.text());
+    expect(displayedTimes()).toEqual(['2:00', '18:03']);
+    await wrapper.get('select[aria-label="事件时间排序"]').setValue('desc');
+    expect(displayedTimes()).toEqual(['18:03', '2:00']);
+    await wrapper.findAll('[role="button"]')[0]!.trigger('keydown.enter');
+    expect(wrapper.emitted('play')).toEqual([[later.video, 3000]]);
+    await wrapper.get('select[aria-label="事件时间排序"]').setValue('asc');
+    expect(displayedTimes()).toEqual(['2:00', '18:03']);
+    wrapper.unmount();
+  });
+
   test('emits close on backdrop click', async () => {
     const wrapper = mountModal([mkEvent()]);
     await wrapper.find('.event-list-modal-backdrop').trigger('click');

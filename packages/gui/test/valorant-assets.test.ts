@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { MatchRecord } from '@wonderful-ui/parser';
+import { applyFilters, facetValueCounts } from '../src/utils/filter-engine.ts';
+import { EMPTY_FILTERS } from '../src/utils/filters.ts';
 import {
   VALORANT_AGENTS,
   VALORANT_GAME_MODES,
@@ -109,6 +111,21 @@ describe('canonical match resolution', () => {
     }
     expect(resolveMatchModeLabel(match({ career: { game_mode: '竞技模式' } }))).toBe('竞技模式');
     expect(resolveMatchModeLabel(match({ mode: 'unknown-mode' }))).toBe('');
+  });
+
+  test('resolved modes share display, search and filter names without changing room type', () => {
+    const sourceMode = (mode: string, mode_name: string) =>
+      match({ mode, stats: { ...match().stats, mode_name } });
+    const competitive = sourceMode('competitive', '/Game/GameModes/Bomb/competitive');
+    const imported = sourceMode('', '竞技模式');
+    const custom = sourceMode('customgame', '/Game/GameModes/_Development/Swiftplay_EndOfRoundCredits/CustomGame');
+    const unspecified = sourceMode('customgame', '/CustomGame');
+    const records = [competitive, imported, custom, unspecified];
+    expect(records.map(resolveMatchModeLabel)).toEqual(['竞技模式', '竞技模式', '极速模式', '']);
+    expect(applyFilters(records, { ...EMPTY_FILTERS, modes: ['竞技模式'] })).toEqual([competitive, imported]);
+    expect(applyFilters(records, { ...EMPTY_FILTERS, query: '竞技模式' })).toContain(competitive);
+    expect(facetValueCounts(records, EMPTY_FILTERS, 'modes').get('竞技模式')).toBe(2);
+    expect(applyFilters(records, { ...EMPTY_FILTERS, modes: ['极速模式'], roomTypes: ['custom'] })).toEqual([custom]);
   });
 
   test('known identities override stale or mismatched ACLOS display fields', () => {

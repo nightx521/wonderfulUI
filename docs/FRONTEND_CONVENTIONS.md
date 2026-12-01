@@ -97,7 +97,14 @@ While update is downloading/installing, `Ctrl+W` is a no-op (do not dismiss inst
 
 **Close animation:** `Ctrl+W` / `Ctrl+Q` must not hard-clear layer state. Prefer `clickLayerCloseButton` on the real × control (event list, player `doClose`, settings `setOpen(false)`, update `dismiss`, share close). Player fallback is `player.requestClose()` → `doClose()`, never `player.close()` from shortcuts.
 
-### Modal keyboard ownership
+### Match event order
+
+The match event dialog defaults to chronological order by recorded shot time.
+Its sort control reverses that order, and the time column shows elapsed match
+time. Row activation still uses the original video and its playback seek
+offset. Empty round and clip collections may be omitted by the native payload.
+
+## Modal keyboard ownership
 
 - Visual z-order is the source of truth: device approval (1600) → warning
   confirmation (1550) → share (1500) → update (1400) →

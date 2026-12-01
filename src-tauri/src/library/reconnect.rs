@@ -12,7 +12,7 @@ const MAX_SETTLEMENT_DELAY_MS: i64 = 120_000;
 /// Recover a restarted recording before the scanner quarantines missing IDs.
 /// Only the canonical record reaches the normal index and event pipeline.
 pub(super) fn reconcile(
-    conn: &Connection,
+    conn: Option<&Connection>,
     openid: &str,
     matches: &mut Vec<MatchRecord>,
     settlements: &BTreeMap<String, Settlement>,
@@ -90,7 +90,7 @@ fn rank_code(value: &Value) -> Option<u32> {
 }
 
 fn plan_merges(
-    conn: &Connection,
+    conn: Option<&Connection>,
     openid: &str,
     matches: &[MatchRecord],
     settlements: &BTreeMap<String, Settlement>,
@@ -136,7 +136,9 @@ fn plan_merges(
         }
     }
 
-    let mut video_owner = conn.prepare("SELECT match_id FROM videos WHERE id = ?1")?;
+    let mut video_owner = conn
+        .map(|conn| conn.prepare("SELECT match_id FROM videos WHERE id = ?1"))
+        .transpose()?;
     let mut ambiguous = HashSet::new();
     for (index, fragment) in fragments {
         let Some((id, times)) = match_fragment_shots(openid, fragment, &shot_owners) else {
@@ -161,12 +163,14 @@ fn plan_merges(
                 conflict = true;
                 break;
             }
-            let indexed_owner: Option<String> = video_owner
-                .query_row([&video.video_id], |row| row.get(0))
-                .optional()?;
-            if indexed_owner.is_some_and(|owner| owner != id) {
-                conflict = true;
-                break;
+            if let Some(query) = video_owner.as_mut() {
+                let indexed_owner: Option<String> = query
+                    .query_row([&video.video_id], |row| row.get(0))
+                    .optional()?;
+                if indexed_owner.is_some_and(|owner| owner != id) {
+                    conflict = true;
+                    break;
+                }
             }
         }
         if !conflict

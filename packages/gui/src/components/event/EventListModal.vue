@@ -24,19 +24,24 @@
             <span class="event-list-meta-death">阵亡 {{ deaths }}</span>
           </template>
         </div>
+        <select v-model="sortOrder" class="event-sort" aria-label="事件时间排序">
+          <option value="asc">时间正序</option>
+          <option value="desc">时间倒序</option>
+        </select>
       </div>
       <div class="event-list-scroll">
         <div class="event-list-row event-list-row-head">
-          <span class="event-list-col-time">时间</span>
+          <span class="event-list-col-time">对局时间</span>
           <span class="event-list-col-type" />
           <span class="event-list-col-player">玩家</span>
           <span class="event-list-col-weapon">武器</span>
           <span class="event-list-col-extra" />
         </div>
         <EventRow
-          v-for="ev in events"
-          :key="`${ev.timeMs}-${ev.type}-${ev.playerName}`"
-          :event="ev"
+          v-for="row in orderedEvents"
+          :key="row.key"
+          :event="row.event"
+          :display-time-ms="row.elapsed"
           @play="onPlayEvent"
         />
       </div>
@@ -49,17 +54,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { computed, ref, onMounted, onUnmounted } from 'vue';
 import WIcon from '../common/WIcon.vue';
 import EventRow from './EventRow.vue';
 import type { NormalizedMatchEvent } from '../../utils/match-events.ts';
 import type { VideoItem } from '@wonderful-ui/parser';
 import { ownsTopModalLayer } from '../../utils/modal-layer.ts';
 import { useDialogFocus } from '../../utils/dialog-focus.ts';
+import { eventExtObject, parseAclLocalTime, stringField } from '../../utils/event-state-machine.ts';
 
 const props = defineProps<{
   events: NormalizedMatchEvent[];
   matchLabel: string;
+  gameStartTime?: string;
   kills?: number;
   deaths?: number;
 }>();
@@ -68,6 +75,29 @@ const emit = defineEmits<{
   close: [];
   play: [video: VideoItem, seekMs: number];
 }>();
+
+const sortOrder = ref<'asc' | 'desc'>('asc');
+const orderedEvents = computed(() => {
+  const start = parseAclLocalTime(props.gameStartTime ?? '');
+  const rows = props.events.map((event, index) => {
+    const ext = eventExtObject(event.rawEvent);
+    const time = parseAclLocalTime(ext ? stringField(ext, 'EventTime') : '');
+    return {
+      event,
+      index,
+      time,
+      elapsed: time !== undefined && start !== undefined ? Math.max(0, time - start) : undefined,
+      key: JSON.stringify([event.video.video_id, event.rawEvent.event_id, time, event.type, index]),
+    };
+  });
+  const direction = sortOrder.value === 'asc' ? 1 : -1;
+  return rows.sort((a, b) => {
+    if (a.time === undefined || b.time === undefined) {
+      return Number(a.time === undefined) - Number(b.time === undefined) || a.index - b.index;
+    }
+    return direction * (a.time - b.time) || a.index - b.index;
+  });
+});
 
 const visible = ref(true);
 const eventDialogRef = ref<HTMLElement | null>(null);
@@ -145,6 +175,20 @@ onUnmounted(() => {
 .event-list-meta-kill  { color: var(--win);  font-family: var(--font-mono); }
 .event-list-meta-death { color: var(--loss); font-family: var(--font-mono); }
 .event-list-meta-sep   { color: var(--ink-4); }
+.event-sort {
+  margin-top: 8px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: var(--step-3);
+  color: var(--ink);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color-scheme: dark;
+}
+.event-sort:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 
 .event-list-scroll {
   flex: 1;
