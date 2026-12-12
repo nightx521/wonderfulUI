@@ -73,6 +73,10 @@
       </div>
       </div>
     </div>
+    <div class="pane-foot storage-links">
+      <button type="button" class="pane-foot-item" @click="storage.open({ tab: 'library' })">空间清理</button>
+      <button type="button" class="pane-foot-item" @click="storage.open({ tab: 'bin' })">回收站</button>
+    </div>
     <div class="pane-foot">
       <button
         class="pane-foot-item pane-foot-item--gear"
@@ -120,6 +124,9 @@ import { APP_VERSION } from '../../utils/version.ts';
 import { useUpdateStore } from '../../stores/update.ts';
 import { accountReadFeedback } from '../../utils/account-status.ts';
 
+import { cleared } from '../../utils/storage.ts';
+import { useStorageStore } from '../../stores/storage.ts';
+const storage = useStorageStore();
 const account = useAccountStore();
 const filterStore = useFilterStore();
 const settings = useSettingsStore();
@@ -158,8 +165,18 @@ const realCount = computed(() =>
   account.realAccounts.length
 );
 
+const displayed = computed(() => storage.showCleared ? account.matches : account.matches.filter(m => !cleared(m)));
+const hiddenCounts = computed(() => {
+  const counts = new Map<string, number>();
+  if (!storage.showCleared) for (const m of account.matches) {
+    if (cleared(m)) counts.set(m.openID, (counts.get(m.openID) ?? 0) + 1);
+  }
+  return counts;
+});
+function visibleTotal(a: Account) { return Math.max(0, a.matchCount - (hiddenCounts.value.get(a.openid) ?? 0)); }
+
 const filteredCounts = computed(() =>
-  filterStore.filteredAccountCounts(account.matches, account.realAccounts)
+  filterStore.filteredAccountCounts(displayed.value, account.realAccounts)
 );
 
 const hasActiveFilters = computed(() => filterStore.activeCount > 0);
@@ -172,8 +189,8 @@ function accountLabel(a: Account): string {
 
 function filteredCount(a: Account): number {
   if (!hasActiveFilters.value) return a.openid === ALL_ACCOUNTS
-    ? account.matches.length
-    : a.matchCount;
+    ? displayed.value.length
+    : visibleTotal(a);
   // filteredAccountCounts intentionally omits zero-hit real accounts.
   return filteredCounts.value.get(a.openid) ?? 0;
 }
@@ -181,24 +198,24 @@ function filteredCount(a: Account): number {
 function countText(a: Account): string {
   if (a.openid === ALL_ACCOUNTS) {
     return hasActiveFilters.value
-      ? `${filteredCount(a)} / ${account.matches.length}`
-      : `${account.matches.length}`;
+      ? `${filteredCount(a)} / ${displayed.value.length}`
+      : `${displayed.value.length}`;
   }
   if (a.error && a.errorCode !== 'partial_records') return '!';
-  const count = hasActiveFilters.value ? `${filteredCount(a)} / ${a.matchCount}` : `${a.matchCount}`;
+  const count = hasActiveFilters.value ? `${filteredCount(a)} / ${visibleTotal(a)}` : `${visibleTotal(a)}`;
   return count;
 }
 
 function rowTip(a: Account): string {
   if (a.openid === ALL_ACCOUNTS) {
     return hasActiveFilters.value
-      ? `所有账户的高光\n${filteredCount(a)} / ${account.matches.length} 条命中`
-      : `所有账户的高光\n${account.matches.length} 条高光`;
+      ? `所有账户的高光\n${filteredCount(a)} / ${displayed.value.length} 条命中`
+      : `所有账户的高光\n${displayed.value.length} 条高光`;
   }
   const formerNames = formerNamesText(a);
-  const detail = warningTip(a) || (a.matchCount === 0
+  const detail = warningTip(a) || (visibleTotal(a) === 0
     ? '暂无高光'
-    : hasActiveFilters.value ? `${countText(a)} 条命中` : `${a.matchCount} 条高光`);
+    : hasActiveFilters.value ? `${countText(a)} 条命中` : `${visibleTotal(a)} 条高光`);
   return [accountLabel(a), formerNames, detail].filter(Boolean).join('\n');
 }
 
@@ -529,6 +546,7 @@ onUnmounted(() => {
   color: var(--ink);
   background: var(--surface-2);
 }
+.storage-links .pane-foot-item { color: var(--ink-2); }
 .pane-foot-item--gear { position: relative; }
 .pane-foot-badge {
   position: absolute;

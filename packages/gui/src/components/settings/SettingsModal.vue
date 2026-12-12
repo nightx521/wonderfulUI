@@ -158,6 +158,24 @@
           </template>
         </section>
 
+        <section class="settings-section">
+          <div class="settings-section-head"><h3>视频管理</h3></div>
+          <div class="settings-row">
+            <div class="settings-row-main">
+              <div class="settings-row-title">回收站保留时间</div>
+              <div class="settings-row-sub">仅影响新移入的视频。到期后在启动或运行时自动清理。</div>
+            </div>
+            <div class="settings-segment" role="group" aria-label="保留时间">
+              <button v-for="d in [7, 30]" :key="d" type="button" class="settings-segment-btn"
+                :class="{ 'is-active': days === d }" :disabled="savingDays" :aria-pressed="days === d"
+                @click="readDays(d)">{{ d }} 天</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <label><input v-model="storage.showCleared" type="checkbox"> 本次运行显示已清空视频的对局</label>
+            <button type="button" class="settings-action" @click="storage.open({ tab: 'bin' })">打开回收站</button>
+          </div>
+        </section>
         <!-- Scan Settings -->
         <section class="settings-section">
           <div class="settings-section-head">
@@ -329,6 +347,19 @@ import { APP_VERSION } from '../../utils/version.ts';
 import { fmtBytes } from '../../utils/library-stats.ts';
 import type { LibraryStats } from '../../utils/library-stats.ts';
 
+import { useStorageStore } from '../../stores/storage.ts';
+const storage = useStorageStore();
+const days = ref(0);
+const savingDays = ref(false);
+async function readDays(value?: number) {
+  savingDays.value = true;
+  try { days.value = await invoke<number>('storage_days', { days: value ?? null }); }
+  catch { ui.showToast('未能读取或保存回收站设置', 'error'); }
+  finally { savingDays.value = false; }
+}
+watch(() => storage.request, (request, old) => {
+  if (old && !request) void settings.refreshLibraryStats();
+});
 const account = useAccountStore();
 const missingMatchCount = computed(() =>
   account.scanNotices.reduce((count, notice) => count + notice.missingMatchIds, 0)
@@ -455,6 +486,7 @@ watch(() => settings.isOpen, (open) => {
 });
 
 onMounted(() => {
+  void readDays();
   if (settings.isOpen && settings.activeTab === 'library') void settings.refreshLibraryStats();
   if (settings.activeTab === 'logs') {
     settings.fetchLogs();

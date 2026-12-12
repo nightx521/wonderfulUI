@@ -15,6 +15,8 @@
           <WIcon icon="ph:sliders-horizontal" :size="14" />
           <span v-if="filter.activeCount > 0" class="scope-filter-toggle-count">{{ filter.activeCount }}</span>
         </button>
+        <button type="button" class="storage-batch" :disabled="account.scraping || !filteredMatches.length"
+          @click="storage.open({ tab: 'library', scope: filteredMatches.map(recordKey), kinds: [...filter.filters.videoTypes] })">批量管理</button>
       </div>
       <div class="pane-head-right">
         <span class="pane-sub">
@@ -166,6 +168,10 @@ import type { MatchRecord } from '@wonderful-ui/parser';
 import { accountReadFeedback } from '../utils/account-status.ts';
 import { topModalLayer } from '../utils/modal-layer.ts';
 
+import { useStorageStore } from '../stores/storage.ts';
+import { recordKey, cleared } from '../utils/storage.ts';
+
+const storage = useStorageStore();
 const router = useRouter();
 const account = useAccountStore();
 const filter = useFilterStore();
@@ -175,7 +181,7 @@ const ui = useUiStore();
 const listRef = ref<HTMLElement | null>(null);
 
 const accountMatches = computed(() => {
-  const all = account.matches;
+  const all = storage.showCleared ? account.matches : account.matches.filter(m => !cleared(m));
   const openid = account.selectedAccountId;
   if (!openid || openid === '__all__') return [...all].sort((a, b) => b.matches_time - a.matches_time);
   return all.filter(m => m.openID === openid).sort((a, b) => b.matches_time - a.matches_time);
@@ -584,6 +590,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.storage-batch { color: var(--ink-2); font-size: 12px; padding: 4px 6px; border-radius: var(--radius); white-space: nowrap; }
+.storage-batch:hover { color: var(--ink); background: var(--surface-3); }
+.storage-batch:disabled { opacity: .5; }
 .scope-filter-toggle {
   font-size: 11px; color: var(--ink-3);
   min-width: 26px;

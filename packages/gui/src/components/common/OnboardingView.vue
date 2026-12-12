@@ -62,6 +62,7 @@
           <WIcon icon="ph:arrows-clockwise" :size="14" />
           重新检测
         </button>
+        <button class="btn" type="button" @click="storage.open({ tab: 'bin' })">打开回收站</button>
       </footer>
 
       <HistoryImport />
@@ -78,12 +79,14 @@
 import { computed } from 'vue';
 import WIcon from './WIcon.vue';
 import { useAccountStore, type AclosStatus } from '../../stores/account.ts';
+import { useStorageStore } from '../../stores/storage.ts';
 import HistoryImport from '../settings/HistoryImport.vue';
 
 defineEmits<{
   retry: [];
 }>();
 
+const storage = useStorageStore();
 const account = useAccountStore();
 
 const brandLogoUrl = new URL('../../assets/logo.svg', import.meta.url).href;

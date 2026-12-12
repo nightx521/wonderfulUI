@@ -40,6 +40,8 @@
             {{ detailSubText }}
           </div>
         </div>
+        <button v-if="match.videos.length" type="button" class="manage-game"
+          @click="storage.open({ tab: 'library', wholeMatch: true, scope: [recordKey(match)] })">管理本局</button>
       </div>
 
       <!-- stats: 3x2 card grid -->
@@ -233,6 +235,10 @@
           <WIcon icon="ph:folder-open" :size="14" />
           <span>在资源管理器中打开</span>
         </button>
+        <button type="button" class="detail-video-context-item" role="menuitem"
+          :disabled="!videoCtxMenu?.path" @click="manageVideo('star')">管理收藏</button>
+        <button type="button" class="detail-video-context-item trash-action" role="menuitem"
+          :disabled="!videoCtxMenu?.path" @click="manageVideo('trash')">移入回收站</button>
       </div>
     </Teleport>
   </aside>
@@ -275,6 +281,10 @@ const videoPosterErrors = ref(new Set<string>());
 const MONTAGE_TYPES = new Set(['击杀集锦', '死亡集锦']);
 const MOMENT_TYPE_ORDER_REF = ['三杀时刻', '四杀时刻', '五杀时刻', '进阶剪辑'];
 
+import { useStorageStore } from '../stores/storage.ts';
+import { recordKey, cleared } from '../utils/storage.ts';
+
+const storage = useStorageStore();
 const match = computed(() => detail.selectedMatch);
 const agentName = computed(() => match.value ? agentCn(match.value) : '');
 const agentInitial = computed(() => agentName.value[0]?.toUpperCase() ?? '?');
@@ -518,6 +528,12 @@ function unbindVideoCtxListeners() {
   window.removeEventListener('scroll', closeVideoCtxMenu, true);
 }
 
+function manageVideo(intent: 'star' | 'trash') {
+  const path = videoCtxMenu.value?.path;
+  closeVideoCtxMenu();
+  if (path) storage.open({ tab: 'library', path, intent });
+}
+
 function onRevealVideoInExplorer() {
   const path = videoCtxMenu.value?.path ?? null;
   closeVideoCtxMenu();
@@ -556,9 +572,9 @@ function onEventListPlay(video: VideoItem, seekMs: number) {
   player.open(video, match.value, seekMs);
 }
 
-watch([() => route.params.id, () => account.matches], ([id]) => {
+watch([() => route.params.id, () => account.matches, () => storage.showCleared], ([id]) => {
   if (id && typeof id === 'string') {
-    const m = account.matches.find(m => m.matches_id === id);
+    const m = account.matches.find(m => m.matches_id === id && (storage.showCleared || !cleared(m)));
     // Library refreshes replace match objects even when the stable match id is
     // unchanged. Select the fresh object so detail data and round-request
     // versions cannot remain attached to an obsolete library snapshot.
@@ -902,6 +918,9 @@ onUnmounted(() => {
 </style>
 
 <style>
+.manage-game { flex-shrink: 0; color: var(--ink-2); font-size: 12px; padding: 6px; border: 1px solid var(--border); border-radius: var(--radius); }
+.manage-game:hover { background: var(--surface-3); color: var(--ink); }
+.detail-video-context-item.trash-action { color: var(--accent-hi); }
 .detail-video-context-menu {
   position: fixed;
   z-index: 2000;

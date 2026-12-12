@@ -3,6 +3,7 @@
     <BootOverlay ref="bootRef" />
   </Teleport>
   <div v-if="booted" class="app" :class="{ 'is-filter-open': filter.filterBarOpen }">
+    <StorageManager v-if="storage.request" />
     <OnboardingView v-if="showOnboarding" @retry="retryBoot" />
     <template v-else>
       <TopBar />
@@ -59,6 +60,10 @@ import {
   type StartupRefreshResult,
 } from './utils/startup-refresh.ts';
 
+import { useStorageStore } from './stores/storage.ts';
+
+const storage = useStorageStore();
+const StorageManager = defineAsyncComponent(() => import('./components/storage/StorageManager.vue'));
 const filter = useFilterStore();
 const account = useAccountStore();
 const ui = useUiStore();
