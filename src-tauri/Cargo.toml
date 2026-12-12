@@ -1,6 +1,6 @@
 [package]
 name = "wonderful-ui"
-version = "1.2.3"
+version = "1.3.0-beta.1"
 authors = ["WizisCool", "murainy", "WonderfulUI Contributors"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/nightx521/wonderfulUI"
@@ -63,6 +63,7 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 # Media_Editing / Storage: backend video frame capture (GetThumbnailAsync).
 windows = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Storage_FileSystem",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
   # Frame capture: IMFSourceReader seek + RGB32 decode
