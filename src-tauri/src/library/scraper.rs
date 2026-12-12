@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 /// Serialize scrapes so startup background scan and manual full/incremental
 /// scrapes never interleave SQLite writes.
-static SCRAPE_LOCK: Mutex<()> = Mutex::new(());
+pub(super) static SCRAPE_LOCK: Mutex<()> = Mutex::new(());
 
 const ACLOS_SOURCE_ID: &str = "aclos_wonderfuldb";
 

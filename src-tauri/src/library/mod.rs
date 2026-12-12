@@ -7,6 +7,7 @@ mod reconnect;
 pub mod scraper;
 pub mod warning_ack;
 pub mod stats;
+pub mod storage;
 
 use sha2::{Digest, Sha256};
 

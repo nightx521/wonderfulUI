@@ -45,7 +45,7 @@ fn register(
     path: &str,
     kind: MediaKind,
 ) -> String {
-    if path.is_empty() {
+    if path.is_empty() || crate::library::storage::in_bin(std::path::Path::new(path)) {
         return String::new();
     }
     let category = match kind {
@@ -62,7 +62,11 @@ fn register(
     );
     format!("/media/{opaque}")
 }
-pub fn project(view: LoadResult, salt: &str) -> Result<Snapshot, String> {
+pub fn project(mut view: LoadResult, salt: &str) -> Result<Snapshot, String> {
+    view.matches.retain(|m| m.extras.get("wui_cleared") != Some(&Value::Bool(true)));
+    for account in &mut view.accounts {
+        account.match_count = view.matches.iter().filter(|m| m.open_id == account.openid).count();
+    }
     let mut media = HashMap::new();
     let accounts:Vec<_>=view.accounts.into_iter().map(|a|json!({
         "openid":key(salt,"account",&a.openid),"nick":a.nick,"tag":a.tag,"customName":a.custom_name,"matchCount":a.match_count,
@@ -120,6 +124,7 @@ pub fn allowed_media(file: &MediaFile) -> bool {
         MediaKind::Poster => matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp"),
     };
     allowed
+        && !crate::library::storage::in_bin(&file.path)
         && file.path.is_absolute()
         && std::fs::symlink_metadata(&file.path).is_ok_and(|m| m.file_type().is_file())
 }

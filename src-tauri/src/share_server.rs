@@ -216,7 +216,8 @@ pub fn start_server(
         );
         return Err(ipc_error(ShareErrorCode::SourceUnavailable));
     }
-    let video_size = std::fs::metadata(&video_path)
+    let lease = std::fs::File::open(&video_path).map_err(|_| ipc_error(ShareErrorCode::SourceUnavailable))?;
+    let video_size = lease.metadata()
         .map_err(|error| {
             crate::app_log::write(
                 crate::app_log::LogLevel::Error,
@@ -274,6 +275,7 @@ pub fn start_server(
     let name_for_thread = video_name.clone();
     let thread_control = control.clone();
     let worker = thread::Builder::new().name("wui-share-server".into()).spawn(move || {
+        let _lease = lease;
         let event_app = app_for_thread.clone();
         let event_session = session_for_thread.clone();
         let result = share_transport::run(server, config, thread_control, Arc::new(move |event| {

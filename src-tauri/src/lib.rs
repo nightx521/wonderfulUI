@@ -70,6 +70,11 @@ pub fn run() {
             get_log_status,
             reveal_logs_dir,
             get_library_stats,
+            library::storage::storage_inventory,
+            library::storage::storage_days,
+            library::storage::storage_apply,
+            library::storage::storage_cancel,
+            library::storage::storage_preview,
             aclos_status,
             start_share_server,
             stop_share_server,
@@ -101,6 +106,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
+            library::storage::start(app.handle().clone());
             mobile_access::restore_on_start(app.handle().clone());
             Ok(())
         });
@@ -238,6 +244,7 @@ fn allow_match_asset_paths(app: &tauri::AppHandle, matches: &[MatchRecord]) {
                 }
                 let path = std::path::Path::new(value);
                 if !path.is_absolute()
+                    || library::storage::in_bin(path)
                     || !path_has_extension(path, extensions)
                     || !is_regular_file(path)
                     || !seen.insert(value)

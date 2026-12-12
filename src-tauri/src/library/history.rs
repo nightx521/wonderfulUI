@@ -162,6 +162,9 @@ fn ordinary(metadata: &std::fs::Metadata) -> bool {
     true
 }
 fn inventory(root: &Path) -> Result<Vec<PathBuf>, String> {
+    if super::storage::in_bin(root) || root.canonicalize().is_ok_and(|p| super::storage::in_bin(&p)) {
+        return Err("回收站不能作为导入目录".into());
+    }
     let mut files = Vec::new();
     let mut pending = vec![(root.to_path_buf(), 0)];
     let mut seen = 0;
@@ -177,6 +180,7 @@ fn inventory(root: &Path) -> Result<Vec<PathBuf>, String> {
                 return Err("视频目录内容过多，请选择更具体的目录".into());
             }
             let path = entry.path();
+            if super::storage::in_bin(&path) { continue; }
             let meta = std::fs::symlink_metadata(&path).map_err(|_| "视频文件无法读取")?;
             if !ordinary(&meta) {
                 continue;
@@ -456,6 +460,7 @@ fn read_archive_settlements(
 }
 
 fn persist(conn: &Connection, draft: &Draft) -> rusqlite::Result<()> {
+    let _guard = super::scraper::SCRAPE_LOCK.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
     tx.execute("INSERT INTO history_devices(id,label,source_bytes,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)
@@ -473,7 +478,28 @@ fn persist(conn: &Connection, draft: &Draft) -> rusqlite::Result<()> {
             params![draft.device_id, a.openid, raw.to_string()],
         )?;
     }
-    for m in &draft.matches {
+    let managed = super::storage::managed_paths(&tx)?;
+    for record in &draft.matches {
+        let mut m = std::borrow::Cow::Borrowed(record);
+        // While the original is in our bin a repeat import cannot relocate it.
+        // Keep only the previously registered location for this exact archive.
+        if !managed.is_empty() && record.videos.iter().any(|v| v.video_src.is_empty()) {
+            let old:Option<String> = tx.query_row(
+                "SELECT raw_json FROM history_matches WHERE device_id=?1 AND openid=?2 AND match_id=?3",
+                params![draft.device_id,record.open_id,record.matches_id], |r|r.get(0)
+            ).optional()?;
+            if let Some(previous) = old.and_then(|raw| serde_json::from_str::<MatchRecord>(&raw).ok()) {
+                for v in &mut m.to_mut().videos {
+                    if v.video_src.is_empty() {
+                        let mut candidates = previous.videos.iter().filter(|old|
+                            video_key(old) == video_key(v) && managed.contains(&old.video_src));
+                        if let (Some(old), None) = (candidates.next(), candidates.next()) {
+                            v.video_src.clone_from(&old.video_src);
+                        }
+                    }
+                }
+            }
+        }
         tx.execute(
             "INSERT INTO history_matches(device_id,openid,match_id,raw_json) VALUES(?1,?2,?3,?4)
             ON CONFLICT(device_id,openid,match_id) DO UPDATE SET raw_json=excluded.raw_json",
@@ -481,7 +507,7 @@ fn persist(conn: &Connection, draft: &Draft) -> rusqlite::Result<()> {
                 draft.device_id,
                 m.open_id,
                 m.matches_id,
-                serde_json::to_string(m).unwrap()
+                serde_json::to_string(m.as_ref()).unwrap()
             ],
         )?;
         tx.execute(
@@ -862,6 +888,30 @@ mod tests {
             .query_row("SELECT raw_json FROM history_accounts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(serde_json::from_str::<Account>(&raw).unwrap().match_count, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repeat_import_during_recycle_preserves_restore_path() {
+        use crate::library::storage::{act_on_fixture, Action};
+        let fixture = Fixture::new();
+        let conn = connection();
+        fixture.seed(&fixture.match_record(&uuid::Uuid::new_v4().to_string()));
+        let import = || {
+            let draft = prepare(&fixture.db(), &fixture.media(), "合成资料", &conn).unwrap();
+            persist(&conn, &draft).unwrap();
+        };
+        import();
+        act_on_fixture(&conn, Action::Trash);
+        assert!(inventory(&fixture.media().join(super::super::storage::BIN)).is_err());
+        assert_eq!(inventory(&fixture.media()).unwrap().len(), 1);
+        import();
+        assert_eq!(super::super::stats::compute(&conn).unwrap().total_videos, 0);
+        act_on_fixture(&conn, Action::Restore);
+        let view = db::load_library_view(&conn, "").unwrap();
+        let path = &view.matches[0].videos[0].video_src;
+        assert_eq!(std::fs::read(path).unwrap(), b"mp4");
+        assert!(db::is_library_video_path(&conn, path).unwrap());
     }
 
     #[test]

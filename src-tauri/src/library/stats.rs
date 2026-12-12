@@ -223,7 +223,7 @@ pub fn compute(conn: &Connection) -> Result<LibraryStats, String> {
     let imported: i64 = conn
         .query_row("SELECT COUNT(*) FROM history_devices", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    if imported > 0 {
+    if imported > 0 || super::storage::has_trash(conn).map_err(|e| e.to_string())? {
         let view = db::load_library_view(conn, "").map_err(|e| e.to_string())?;
         result.source_bytes += conn
             .query_row(

@@ -1,0 +1,117 @@
+use super::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
+use tauri::{Emitter, Manager};
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+static PREVIEW: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+fn with_library<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let _guard = super::super::scraper::SCRAPE_LOCK
+        .lock()
+        .map_err(|_| "资料库正在使用")?;
+    let conn = db::open_library()?;
+    // Prevent another desktop instance from reconciling a live journal intent.
+    #[cfg(windows)]
+    let _lease = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .open(db::library_dir()?.join("storage.lock"))
+            .map_err(|_| "另一个窗口正在管理视频，请稍后重试")?
+    };
+    // Flush each journal intent before renaming the only copy of a recording.
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(db_err)?;
+    recover(&conn)?;
+    f(&conn)
+}
+
+#[tauri::command]
+pub async fn storage_inventory() -> Result<Inventory> {
+    crate::run_blocking(|| with_library(inventory)).await
+}
+#[tauri::command]
+pub async fn storage_days(days: Option<i64>) -> Result<i64> {
+    crate::run_blocking(move || {
+        with_library(|conn| {
+            if let Some(value) = days {
+                set_days(conn, value)?;
+            }
+            retention(conn)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn storage_apply(
+    app: tauri::AppHandle,
+    action: Action,
+    ids: Vec<String>,
+) -> Result<Report> {
+    CANCEL.store(false, Ordering::Release);
+    crate::run_blocking(move || {
+        with_library(|conn| {
+            apply(conn, action, ids, |i| {
+                if i % 5 == 0 {
+                    let _ = app.emit("wui://storage-progress", i);
+                }
+                !CANCEL.load(Ordering::Acquire)
+            })
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn storage_cancel() {
+    CANCEL.store(true, Ordering::Release);
+}
+
+#[tauri::command]
+pub async fn storage_preview(app: tauri::AppHandle, id: Option<String>) -> Result<String> {
+    crate::run_blocking(move || {
+        let mut preview = PREVIEW.lock().map_err(|_| "预览不可用")?;
+        *preview = None;
+        let Some(id) = id else {
+            return Ok(String::new());
+        };
+        with_library(|conn| {
+            let (_, e) = records(conn, true)?
+                .into_iter()
+                .find(|(state, e)| state == "stored" && e.item.id == id)
+                .ok_or("回收记录不存在")?;
+            let path = files::stored(&e.original, &id, false)?;
+            let checked = files::checked(&path, false, Some(&e.identity))?;
+            let path = path
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_owned();
+            app.asset_protocol_scope()
+                .allow_file(&path)
+                .map_err(|_| "无法预览该视频")?;
+            *preview = Some(checked.file);
+            Ok(path)
+        })
+    })
+    .await
+}
+
+pub fn start(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        match with_library(|conn| expire(conn, now_ms())) {
+            Ok(n) if n > 0 => {
+                let _ = app.emit("wui://storage-expired", n);
+            }
+            Err(e) => crate::app_log::write(crate::app_log::LogLevel::Warn, "storage", e),
+            _ => (),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    });
+}

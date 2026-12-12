@@ -106,8 +106,8 @@ fn schema_is_current(conn: &Connection) -> Result<bool> {
     if version != Some(CURRENT_SCHEMA_VERSION) {
         return Ok(false);
     }
-    let tables: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta','sources','scrape_jobs','accounts','account_preferences','snapshot_achievements','matches','videos','events','assets','history_devices','history_accounts','history_matches','history_videos')", [], |row| row.get(0))?;
-    if tables != 14 || !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignored_record_warnings')",[],|r|r.get::<_,bool>(0))? {
+    let tables: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta','sources','scrape_jobs','accounts','account_preferences','snapshot_achievements','matches','videos','events','assets','history_devices','history_accounts','history_matches','history_videos','video_trash','video_favorites')", [], |row| row.get(0))?;
+    if tables != 16 || !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignored_record_warnings')",[],|r|r.get::<_,bool>(0))? {
         return Ok(false);
     }
     for column in [
@@ -137,6 +137,13 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     ensure_supported_schema(previous_version)?;
     conn.execute_batch(
         r#"
+        -- Additive for beta rollback. These tables do not belong to a scan job.
+        CREATE TABLE IF NOT EXISTS video_trash (
+            id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('moving','stored','restoring','purging','purged')),
+            entry TEXT NOT NULL, expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_trash_expiry ON video_trash(state, expires_at);
+        CREATE TABLE IF NOT EXISTS video_favorites (file_key TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS history_devices (
             id TEXT PRIMARY KEY, label TEXT NOT NULL, source_bytes INTEGER NOT NULL,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -494,6 +501,7 @@ pub fn load_library_view(conn: &Connection, dir: impl Into<String>) -> Result<Li
     }
     // Strip rounds once after deserialize (bulk list must stay rounds-free for IPC size).
     let corrupt_history = super::history::merge_view(conn, &mut accounts, &mut matches)?;
+    super::storage::project(conn, &mut matches)?;
     strip_match_rounds(&mut matches);
     let mut scan_notices = Vec::new();
     for account in &mut accounts {
@@ -593,7 +601,9 @@ pub fn load_match_rounds(
     openid: &str,
     match_id: &str,
 ) -> std::result::Result<MatchRecord, String> {
-    super::history::load_match(conn, openid, match_id)
+    let mut record = super::history::load_match(conn, openid, match_id)?;
+    super::storage::project(conn, std::slice::from_mut(&mut record)).map_err(|e| e.to_string())?;
+    Ok(record)
 }
 
 /// IPC commands that open, decode, or share a local file must only accept
@@ -601,6 +611,7 @@ pub fn load_match_rounds(
 /// injected WebView script from turning a path-taking command into arbitrary
 /// file execution or exfiltration.
 pub fn is_library_video_path(conn: &Connection, path: &str) -> Result<bool> {
+    if super::storage::in_bin(std::path::Path::new(path)) { return Ok(false); }
     conn.query_row(
         "SELECT ?1 <> '' AND (EXISTS(SELECT 1 FROM videos WHERE path = ?1)
          OR EXISTS(SELECT 1 FROM history_videos WHERE path = ?1))",
