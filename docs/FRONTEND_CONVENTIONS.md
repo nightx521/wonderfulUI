@@ -90,7 +90,7 @@ Global shell shortcuts live in `utils/app-shortcuts.ts` + `composables/useAppSho
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+W` | Close top UI layer (update → share → settings → player); if none, close the window |
+| `Ctrl+W` | Close top UI layer (share → update → note → storage → settings → player → event); if none, close the window |
 | `Ctrl+Q` | Close the window |
 | `Ctrl+,` | Open settings |
 | `Ctrl+F` | Focus topbar search |
@@ -864,7 +864,14 @@ pages. In All Videos, automatic selection skips favorites. Allow explicit select
 and require a second decision for moving favorites, with a skip option for mixed
 batches. Unavailable files remain ineligible. Notes do not protect a recording.
 Star changes update in place and reconcile against inventory on failure. Respect
-reduced motion. The note dialog takes precedence over preview shortcuts. Show full
+reduced motion. The note dialog takes precedence over preview shortcuts and listens
+to Escape globally when topmost. `Ctrl+W` closes `note` and `storage` in modal
+z-order without dismissing an active busy/saving mutation; `Ctrl+F` focuses the
+storage search input when open, while `F5`/`Ctrl+R`/`Ctrl+,` are suppressed behind
+storage/note overlays. The Duplicates tab scans registered local copies on demand
+with progress/cancellation, defaults to keeping the first ranked item per group while
+skipping favorites, warns if all eligible items in a group are selected, and routes
+cleanup through the standard review and recycle-bin flow. Show full
 paths and all linked records at review. Escape dismisses an open filter before
 closing the dialog. Keep accessible names for icon-only actions.
 

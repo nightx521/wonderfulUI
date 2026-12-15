@@ -33,7 +33,7 @@ describe('wonderful-parser CLI', () => {
   test('--version prints version', () => {
     const r = run(['--version']);
     expect(r.code).toBe(0);
-    expect(r.stdout.trim()).toBe('1.3.0-beta.3');
+    expect(r.stdout.trim()).toBe('1.3.0-beta.4');
   });
 
   withFixture('with ACLOS fixture', () => {

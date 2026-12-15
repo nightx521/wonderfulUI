@@ -272,11 +272,14 @@ bun run build
 上运行发布验证、NSIS 构建和安装包发布。macOS 的浏览器、类型、单测或
 Vite 证据不能替代这些 Windows 行为验证。
 
-## 本地视频管理（1.3.0-beta.3）
+## 本地视频管理（1.3.0-beta.4）
 
-- `library/storage` 在 schema 11 上幂等添加 `video_trash`、`video_favorites`、`video_notes`。
-  无需重扫，扫描不会清除这些表。旧版本可能丢失回收状态或备注，回退前先还原文件。
+- `library/storage` 在 schema 11 上幂等添加 `video_trash`、`video_favorites`、`video_notes`，
+  `schema_is_current` 同步核验三张表，避免旧预览版升级跳过建表。无需重扫，扫描不会清除这些表。
+  旧版本可能丢失回收状态或备注，回退前先还原文件。
 - 桌面 `storage_marks` 按登记路径解析目录联接，读取路径对应的备注和收藏，无需逐个打开媒体。
+  主页单条收藏与备注使用单路径定向命令（`storage_item_by_path` / `storage_toggle_favorite`）及
+  带可选路径的 `storage_note`，仅核对目标物理文件及其同名别名引用，不触发全库磁盘扫描。
   `storage_note` 只接受清单编号和最多 500 字的备注，空值清除。视频处于回收站时只更新
   该条回收记录。备注不写回源文件、对局 JSON 或手机视图。
 - `storage_inventory` 按解析后的本地路径合并引用。收藏跟随该路径。确认页传入
@@ -302,3 +305,8 @@ Vite 证据不能替代这些 Windows 行为验证。
   永久删除或过期后清除回收记录内的收藏和备注，避免干扰原位置的新文件。
 - `storage_days` 将 7 或 30 写入 `meta.trash_days`。每项在移入时固定到期时间，
   Windows 应用启动与每小时检查一次。过期检查只处理到期的 `stored` 项，核验失败保留待重试。
+- `storage_scan_duplicates` / `storage_cancel_duplicates`（`library/storage/duplicates.rs`）对已登记、
+  无异常且非回收站的本机活跃文件执行只读三阶段精准查重：按字节大小分桶 → 头/中/尾 64 KiB 抽样
+  → 256 KiB 分块流式全文件 SHA-256 逐字节校验，读前后核对同一打开句柄的文件身份。
+  仅在读取活跃清单快照时短时持锁，流式校验期间不阻塞资料库操作，可按代次与取消标记随时停止。
+  重复副本的清理完全复用 `storage_apply('trash')` 审核与独立回收站链路。
