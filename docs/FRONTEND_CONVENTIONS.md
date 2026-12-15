@@ -17,7 +17,13 @@ backdrop and a 60-second countdown backed by a native deadline. Pending requests
 remain observable when settings are closed. A different PC address or cleared
 browser data can require pairing again.
 
-TopBar searches library metadata. Account scope, categories and numeric/date ranges
+TopBar matches contiguous, case-insensitive terms separated by whitespace.
+All terms must match. Match IDs use original prefixes only and a leading # requires
+the full tag. Never search raw map paths or generated history IDs. Video-specific
+terms must match one clip. Keep the current result selected when possible, replace
+a filtered-out detail with the first hit and clear detail for empty results.
+Hand matching paths to batch management alongside its existing match scope.
+Desktop notes and marks stay outside the mobile payload. Account scope, categories and numeric/date ranges
 remain independent. Facets ignore text queries to keep temporary searches from
 pruning selections. Persisted filters are sanitized to the current supported keys.
 Numeric range inputs retain their editing draft until blur or Enter, then validate
@@ -854,8 +860,11 @@ ignoring its own group. Empty selections impose no restriction. Unknown dates,
 sizes and durations do not satisfy an active range for that field.
 
 Keep sorting independent of selection. Changing filters clears selection across
-pages. In All Videos, protected favorites and unavailable files cannot be selected.
-Star changes update in place and reconcile against inventory on failure. Show full
+pages. In All Videos, automatic selection skips favorites. Allow explicit selection
+and require a second decision for moving favorites, with a skip option for mixed
+batches. Unavailable files remain ineligible. Notes do not protect a recording.
+Star changes update in place and reconcile against inventory on failure. Respect
+reduced motion. The note dialog takes precedence over preview shortcuts. Show full
 paths and all linked records at review. Escape dismisses an open filter before
 closing the dialog. Keep accessible names for icon-only actions.
 
