@@ -74,8 +74,8 @@
       </div>
     </div>
     <div class="pane-foot storage-links">
-      <button type="button" class="pane-foot-item" @click="storage.open({ tab: 'library' })">空间清理</button>
-      <button type="button" class="pane-foot-item" @click="storage.open({ tab: 'bin' })">回收站</button>
+      <button type="button" class="pane-foot-item" @click="storage.open({ tab: 'library' })"><WIcon icon="ph:film-strip" :size="15" />视频管理</button>
+      <button type="button" class="pane-foot-item" @click="storage.open({ tab: 'bin' })"><WIcon icon="ph:trash" :size="15" />回收站</button>
     </div>
     <div class="pane-foot">
       <button
