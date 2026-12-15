@@ -843,6 +843,22 @@ display names.
 When new weapon codes appear in ACLOS data, add them to `WEAPON_CN` —
 do not write ad-hoc label logic in the player or modal code.
 
+## Desktop video management
+
+`StorageManager` keeps its filters local. A match scope inherited from the list or
+detail view is independent of those filters. Dropping the scope explicitly stays
+effective across tab switches. For shared files every reference must match the
+active scope and filters. Each multi-select accepts any selected value, combines
+with other groups by intersection, and counts each file once per option while
+ignoring its own group. Empty selections impose no restriction. Unknown dates,
+sizes and durations do not satisfy an active range for that field.
+
+Keep sorting independent of selection. Changing filters clears selection across
+pages. In All Videos, protected favorites and unavailable files cannot be selected.
+Star changes update in place and reconcile against inventory on failure. Show full
+paths and all linked records at review. Escape dismisses an open filter before
+closing the dialog. Keep accessible names for icon-only actions.
+
 ## Update transport choice
 
 The About update button has a native select at its right edge for Proxy (default)
