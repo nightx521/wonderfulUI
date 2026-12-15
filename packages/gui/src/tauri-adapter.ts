@@ -283,7 +283,7 @@ const demoItems = fullMatches.flatMap(m => m.videos.map(v => ({
   id: v.video_id, bytes: v.video_size, name: v.video_name, favorite: false, problem: null,
   deletedAt: 0, expiresAt: 0, purged: false,
   refs: [{ account: m.openID, matchId: m.matches_id, videoId: v.video_id,
-    path: v.video_src, kind: v.video_type, map: m.map.map_name, time: m.matches_time }],
+    path: v.video_src, kind: v.video_type, durationMs: v.video_duration, map: m.map.map_name, time: m.matches_time }],
 })));
 
 function demoMatch(match: MatchRecord) {

@@ -26,7 +26,7 @@ impl Fixture {
         let account = Uuid::new_v4().to_string();
         let game = Uuid::new_v4().to_string();
         let json = serde_json::json!({"matches_id":game,"openID":account,"matches_time":10,
-            "videos":[{"video_id":Uuid::new_v4().to_string(),"video_src":path,"video_type":"死亡集锦"}]});
+            "videos":[{"video_id":Uuid::new_v4().to_string(),"video_src":path,"video_type":"死亡集锦","video_duration":12500}]});
         conn.execute("INSERT INTO accounts(openid,source_id,source_path,last_seen_at) VALUES(?1,'aclos_wonderfuldb','fixture',1)",[&account]).unwrap();
         conn.execute("INSERT INTO matches(id,source_id,source_match_id,openid,matches_time,stats_json,raw_json,last_seen_at)
             VALUES(?1,'aclos_wonderfuldb',?1,?2,10,'{}',?3,1)",params![game,account,json.to_string()]).unwrap();
@@ -69,6 +69,25 @@ impl Fixture {
         let m = db::load_match_rounds(&self.conn, &self.account, &self.game).unwrap();
         assert!(m.videos.is_empty());
     }
+}
+
+#[test]
+fn bin_duration_and_legacy_entries() {
+    let f = Fixture::new();
+    let e = f.trash();
+    assert_eq!(e.item.refs[0].duration_ms, 12500);
+    let mut raw = serde_json::to_value(&e).unwrap();
+    assert!(raw["item"]["refs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("durationMs")
+        .is_some());
+    f.conn
+        .execute("UPDATE video_trash SET entry=?1", [raw.to_string()])
+        .unwrap();
+    assert_eq!(f.item().refs[0].duration_ms, 0);
+    assert_eq!(f.act(Action::Restore, &e.item.id).done, 1);
+    assert_eq!(f.item().refs[0].duration_ms, 12500);
 }
 
 #[test]

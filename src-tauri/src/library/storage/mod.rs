@@ -25,6 +25,8 @@ struct Reference {
     video_id: String,
     path: String,
     kind: String,
+    #[serde(default)] // Entries moved by beta.1 did not store their duration.
+    duration_ms: i64,
     time: i64,
     map: String,
 }
@@ -175,6 +177,7 @@ fn active(conn: &Connection) -> Result<Vec<Entry>> {
                 video_id: v.video_id.clone(),
                 path: v.video_src.clone(),
                 kind: v.video_type.clone(),
+                duration_ms: v.video_duration,
                 time: m.matches_time,
                 map: m.map.map_name.clone().unwrap_or_default(),
             };
