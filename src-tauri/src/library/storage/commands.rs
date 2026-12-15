@@ -37,6 +37,16 @@ pub async fn storage_inventory() -> Result<Inventory> {
     crate::run_blocking(|| with_library(inventory)).await
 }
 #[tauri::command]
+pub async fn storage_marks() -> Result<HashMap<String, VideoMark>> {
+    crate::run_blocking(|| with_library(marks)).await
+}
+
+#[tauri::command]
+pub async fn storage_note(id: String, note: String) -> Result<()> {
+    crate::run_blocking(move || with_library(|conn| edit_note(conn, &id, &note))).await
+}
+
+#[tauri::command]
 pub async fn storage_days(days: Option<i64>) -> Result<i64> {
     crate::run_blocking(move || {
         with_library(|conn| {
@@ -54,16 +64,23 @@ pub async fn storage_apply(
     app: tauri::AppHandle,
     action: Action,
     ids: Vec<String>,
+    confirmed_favorites: Option<HashSet<String>>,
 ) -> Result<Report> {
     CANCEL.store(false, Ordering::Release);
     crate::run_blocking(move || {
         with_library(|conn| {
-            apply(conn, action, ids, |i| {
-                if i % 5 == 0 {
-                    let _ = app.emit("wui://storage-progress", i);
-                }
-                !CANCEL.load(Ordering::Acquire)
-            })
+            apply(
+                conn,
+                action,
+                ids,
+                &confirmed_favorites.unwrap_or_default(),
+                |i| {
+                    if i % 5 == 0 {
+                        let _ = app.emit("wui://storage-progress", i);
+                    }
+                    !CANCEL.load(Ordering::Acquire)
+                },
+            )
         })
     })
     .await

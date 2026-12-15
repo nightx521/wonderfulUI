@@ -39,6 +39,8 @@ struct Item {
     bytes: u64,
     refs: Vec<Reference>,
     favorite: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note: String,
     problem: Option<String>,
     deleted_at: i64,
     expires_at: i64,
@@ -155,6 +157,52 @@ fn file_key(entry: &Entry) -> String {
     sha256_hex(&key(&entry.original.to_string_lossy()))
 }
 
+#[derive(Clone, Serialize)]
+pub struct VideoMark {
+    favorite: bool,
+    note: String,
+}
+
+// Home only needs metadata. Resolve directory aliases without opening each
+// recording or loading the full match JSON a second time.
+fn marks(conn: &Connection) -> Result<HashMap<String, VideoMark>> {
+    let by_key = conn
+        .prepare(
+            "SELECT file_key, EXISTS(SELECT 1 FROM video_favorites WHERE file_key=k.file_key),
+        coalesce((SELECT note FROM video_notes WHERE file_key=k.file_key),'')
+        FROM (SELECT file_key FROM video_favorites UNION SELECT file_key FROM video_notes) k",
+        )
+        .map_err(db_err)?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                VideoMark {
+                    favorite: r.get(1)?,
+                    note: r.get(2)?,
+                },
+            ))
+        })
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()
+        .map_err(db_err)?;
+    let mut result = HashMap::new();
+    if by_key.is_empty() {
+        return Ok(result);
+    }
+    let mut stmt = conn.prepare("SELECT path FROM videos WHERE path<>'' UNION SELECT path FROM history_videos WHERE path<>''").map_err(db_err)?;
+    for row in stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+    {
+        let path = row.map_err(db_err)?;
+        let resolved = files::resolve(Path::new(&path)).unwrap_or_else(|_| PathBuf::from(&path));
+        if let Some(mark) = by_key.get(&sha256_hex(&key(&resolved.to_string_lossy()))) {
+            result.insert(path, mark.clone());
+        }
+    }
+    Ok(result)
+}
+
 fn active(conn: &Connection) -> Result<Vec<Entry>> {
     let favorites = conn
         .prepare("SELECT file_key FROM video_favorites")
@@ -162,6 +210,13 @@ fn active(conn: &Connection) -> Result<Vec<Entry>> {
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(db_err)?
         .collect::<rusqlite::Result<HashSet<_>>>()
+        .map_err(db_err)?;
+    let notes = conn
+        .prepare("SELECT file_key,note FROM video_notes")
+        .map_err(db_err)?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()
         .map_err(db_err)?;
     let view = db::load_library_view(conn, "").map_err(db_err)?;
     let mut groups = HashMap::new();
@@ -199,6 +254,7 @@ fn active(conn: &Connection) -> Result<Vec<Entry>> {
                         bytes: checked.as_ref().map_or(0, |c| c.bytes),
                         refs: vec![],
                         favorite: false,
+                        note: String::new(),
                         problem: checked.as_ref().err().map(|s| s.to_string()),
                         deleted_at: 0,
                         expires_at: 0,
@@ -226,6 +282,7 @@ fn active(conn: &Connection) -> Result<Vec<Entry>> {
             });
             let path_key = file_key(&entry);
             entry.item.favorite = favorites.contains(&path_key);
+            entry.item.note = notes.get(&path_key).cloned().unwrap_or_default();
             entry.item.id = sha256_hex(&format!(
                 "{path_key}|{}|{}",
                 entry.identity,
@@ -285,7 +342,90 @@ fn inventory(conn: &Connection) -> Result<Inventory> {
     })
 }
 
+fn save_note(conn: &Connection, path_key: &str, note: &str) -> Result<()> {
+    if note.is_empty() {
+        conn.execute("DELETE FROM video_notes WHERE file_key=?1", [path_key])
+    } else {
+        conn.execute("INSERT INTO video_notes(file_key,note) VALUES(?1,?2) ON CONFLICT(file_key) DO UPDATE SET note=excluded.note", params![path_key,note])
+    }.map(|_| ()).map_err(db_err)
+}
+
+fn edit_note(conn: &Connection, id: &str, note: &str) -> Result<()> {
+    let note = note.trim();
+    if note.chars().count() > 500 {
+        return Err("备注不能超过 500 字".into());
+    }
+    if let Some(raw) = conn
+        .query_row(
+            "SELECT entry FROM video_trash WHERE id=?1 AND state='stored'",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db_err)?
+    {
+        let mut e: Entry = serde_json::from_str(&raw).map_err(|_| "回收站记录损坏")?;
+        e.item.note = note.to_owned();
+        return write_entry(conn, id, &e);
+    }
+    let e = active(conn)?
+        .into_iter()
+        .find(|e| e.item.id == id && !e.original.as_os_str().is_empty())
+        .ok_or(files::CHANGED)?;
+    save_note(conn, &file_key(&e), note)
+}
+
+fn write_entry(conn: &Connection, id: &str, e: &Entry) -> Result<()> {
+    let raw = serde_json::to_string(e).map_err(|_| "无法保存回收记录")?;
+    conn.execute(
+        "UPDATE video_trash SET entry=?2 WHERE id=?1",
+        params![id, raw],
+    )
+    .map(|_| ())
+    .map_err(db_err)
+}
+
 fn transition(conn: &Connection, id: &str, from: &str, to: &str) -> Result<()> {
+    // Keep marks in the journal while the file is in the bin. A new recording
+    // at the same path must not inherit them or lose its own marks on purge.
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let conn = &tx;
+    if (from == "moving" && to == "stored")
+        || (from == "restoring" && to == "active")
+        || to == "purged"
+    {
+        let raw: String = conn
+            .query_row(
+                "SELECT entry FROM video_trash WHERE id=?1 AND state=?2",
+                params![id, from],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let mut e: Entry = serde_json::from_str(&raw).map_err(|_| "回收站记录损坏")?;
+        let path_key = file_key(&e);
+        match to {
+            "stored" => {
+                save_note(conn, &path_key, "")?;
+                conn.execute("DELETE FROM video_favorites WHERE file_key=?1", [&path_key])
+                    .map_err(db_err)?;
+            }
+            "active" => {
+                save_note(conn, &path_key, &e.item.note)?;
+                if e.item.favorite {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO video_favorites VALUES(?1)",
+                        [&path_key],
+                    )
+                    .map_err(db_err)?;
+                }
+            }
+            _ => {
+                e.item.note.clear();
+                e.item.favorite = false;
+                write_entry(conn, id, &e)?;
+            }
+        }
+    }
     let changed = if to == "active" {
         conn.execute(
             "DELETE FROM video_trash WHERE id=?1 AND state=?2",
@@ -301,7 +441,7 @@ fn transition(conn: &Connection, id: &str, from: &str, to: &str) -> Result<()> {
     if changed != 1 {
         return Err(files::CHANGED.into());
     }
-    Ok(())
+    tx.commit().map_err(db_err)
 }
 
 // A durable intent precedes each filesystem change. Recovery only reconciles
@@ -327,8 +467,8 @@ fn recover(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn move_to_bin(conn: &Connection, e: &mut Entry, days: i64) -> Result<()> {
-    if e.item.favorite {
+fn move_to_bin(conn: &Connection, e: &mut Entry, days: i64, confirmed: bool) -> Result<()> {
+    if e.item.favorite && !confirmed {
         return Err("已保护收藏视频".into());
     }
     for r in &e.item.refs {
@@ -400,12 +540,14 @@ pub struct Report {
     bytes: u64,
     failures: Vec<String>,
     cancelled: bool,
+    moved_ids: Vec<String>,
 }
 
 fn apply(
     conn: &Connection,
     action: Action,
     ids: Vec<String>,
+    confirmed_favorites: &HashSet<String>,
     mut progress: impl FnMut(usize) -> bool,
 ) -> Result<Report> {
     let mut entries: HashMap<_, _> = if matches!(action, Action::Restore | Action::Purge) {
@@ -435,7 +577,7 @@ fn apply(
             Err(problem.clone())
         } else {
             match action {
-                Action::Trash => move_to_bin(conn, &mut e, days),
+                Action::Trash => move_to_bin(conn, &mut e, days, confirmed_favorites.contains(&id)),
                 Action::Restore | Action::Purge => from_bin(conn, &e, action == Action::Restore),
                 Action::Favorite | Action::Unfavorite => conn
                     .execute(
@@ -453,6 +595,9 @@ fn apply(
         match result {
             Ok(()) => {
                 report.done += 1;
+                if action == Action::Trash {
+                    report.moved_ids.push(e.item.id.clone());
+                }
                 report.bytes += e.item.bytes;
             }
             Err(msg) => report.failures.push(format!("{} · {msg}", e.item.name)),
@@ -486,9 +631,15 @@ pub(super) fn act_on_fixture(conn: &Connection, action: Action) {
     let items = inventory(conn).unwrap().items;
     assert_eq!(items.len(), 1);
     assert_eq!(
-        apply(conn, action, vec![items[0].id.clone()], |_| true)
-            .unwrap()
-            .done,
+        apply(
+            conn,
+            action,
+            vec![items[0].id.clone()],
+            &HashSet::new(),
+            |_| true
+        )
+        .unwrap()
+        .done,
         1
     );
 }

@@ -53,7 +53,14 @@ impl Fixture {
             .unwrap()
     }
     fn act(&self, action: Action, id: &str) -> Report {
-        apply(&self.conn, action, vec![id.to_owned()], |_| true).unwrap()
+        apply(
+            &self.conn,
+            action,
+            vec![id.to_owned()],
+            &HashSet::new(),
+            |_| true,
+        )
+        .unwrap()
     }
     fn trash(&self) -> Entry {
         let report = self.act(Action::Trash, &self.item().id);
@@ -168,6 +175,7 @@ fn interrupted_transitions_batch_and_permanent_delete() {
         &f.conn,
         Action::Trash,
         vec![String::new(), id.clone(), id],
+        &HashSet::new(),
         |i| i < 2,
     )
     .unwrap();
@@ -272,6 +280,7 @@ fn grouped_references_are_one_file_and_partial_batches_continue() {
         &f.conn,
         Action::Trash,
         items.into_iter().map(|i| i.id).collect(),
+        &HashSet::new(),
         |_| true,
     )
     .unwrap();
@@ -316,4 +325,90 @@ fn relocated_recording_junction_uses_only_external_folder() {
     assert_eq!(f.act(Action::Restore, &f.item().id).done, 1);
     assert_eq!(fs::read(path).unwrap(), b"fixture video");
     assert!(junction.is_dir());
+}
+
+#[test]
+fn confirmed_favorite_and_note_round_trip_and_purge() {
+    let f = Fixture::new();
+    let id = f.item().id;
+    assert!(edit_note(&f.conn, "unknown", "test").is_err());
+    assert!(edit_note(&f.conn, &id, &"字".repeat(501)).is_err());
+    edit_note(&f.conn, &id, "  测试备注  ").unwrap();
+    assert_eq!(f.item().note, "测试备注");
+    let current = marks(&f.conn).unwrap();
+    let mark = &current[f.path.to_str().unwrap()];
+    assert_eq!(mark.note, "测试备注");
+    assert!(!mark.favorite);
+    assert_eq!(f.act(Action::Favorite, &id).done, 1);
+    let wrong = HashSet::from([String::new()]);
+    assert_eq!(
+        apply(&f.conn, Action::Trash, vec![id.clone()], &wrong, |_| true)
+            .unwrap()
+            .done,
+        0
+    );
+    assert!(f.path.exists());
+    let report = apply(
+        &f.conn,
+        Action::Trash,
+        vec![id.clone(), String::new()],
+        &HashSet::from([id]),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!((report.done, report.failures.len()), (1, 1));
+    let bin = f.item();
+    assert_eq!(report.moved_ids, vec![bin.id.clone()]);
+    assert!(bin.favorite);
+    assert!(marks(&f.conn).unwrap().is_empty());
+    assert_eq!(bin.note, "测试备注");
+    edit_note(&f.conn, &bin.id, "新备注").unwrap();
+    assert_eq!(f.act(Action::Restore, &bin.id).done, 1);
+    let restored = f.item();
+    assert!(restored.favorite);
+    assert_eq!(restored.note, "新备注");
+    assert_eq!(f.act(Action::Unfavorite, &restored.id).done, 1);
+    edit_note(&f.conn, &restored.id, "").unwrap();
+    assert!(f.item().note.is_empty());
+    edit_note(&f.conn, &restored.id, "清除备注").unwrap();
+    let e = f.trash();
+    assert_eq!(f.act(Action::Purge, &e.item.id).done, 1);
+    let raw: String = f
+        .conn
+        .query_row("SELECT entry FROM video_trash", [], |r| r.get(0))
+        .unwrap();
+    assert!(!raw.contains("清除备注"));
+    assert_eq!(
+        f.conn
+            .query_row("SELECT count(*) FROM video_notes", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn expired_favorite_does_not_erase_replacement_marks() {
+    let f = Fixture::new();
+    let id = f.item().id;
+    f.act(Action::Favorite, &id);
+    edit_note(&f.conn, &id, "old").unwrap();
+    let moved = apply(
+        &f.conn,
+        Action::Trash,
+        vec![id.clone()],
+        &HashSet::from([id]),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(moved.done, 1);
+    fs::write(&f.path, b"replacement fixture").unwrap();
+    let replacement = active(&f.conn).unwrap().pop().unwrap().item;
+    assert!(!replacement.favorite && replacement.note.is_empty());
+    edit_note(&f.conn, &replacement.id, "new").unwrap();
+    f.act(Action::Favorite, &replacement.id);
+    assert_eq!(expire(&f.conn, i64::MAX).unwrap(), 1);
+    assert!(f.item().favorite);
+    assert_eq!(f.item().note, "new");
+    assert_eq!(fs::read(&f.path).unwrap(), b"replacement fixture");
 }

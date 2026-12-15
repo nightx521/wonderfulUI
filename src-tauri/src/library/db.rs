@@ -144,6 +144,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_trash_expiry ON video_trash(state, expires_at);
         CREATE TABLE IF NOT EXISTS video_favorites (file_key TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS video_notes (file_key TEXT PRIMARY KEY, note TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS history_devices (
             id TEXT PRIMARY KEY, label TEXT NOT NULL, source_bytes INTEGER NOT NULL,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL

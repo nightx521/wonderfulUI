@@ -71,6 +71,8 @@ pub fn run() {
             reveal_logs_dir,
             get_library_stats,
             library::storage::storage_inventory,
+            library::storage::storage_note,
+            library::storage::storage_marks,
             library::storage::storage_days,
             library::storage::storage_apply,
             library::storage::storage_cancel,
