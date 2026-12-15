@@ -8,7 +8,9 @@ import {
 } from '../utils/filters.ts';
 import { applyFilters, pruneUnavailableCategories } from '../utils/filter-engine.ts';
 import type { MatchRecord } from '@wonderful-ui/parser';
-import { ALL_ACCOUNTS } from './account.ts';
+import { useStorageStore } from './storage.ts';
+import { keywords, searchMatch, type SearchContext } from '../utils/video-search.ts';
+import { ALL_ACCOUNTS, useAccountStore } from './account.ts';
 
 export type ScrapeMode = 'incremental' | 'full';
 
@@ -47,6 +49,15 @@ export function saveRefreshScanMode(
 }
 
 export const useFilterStore = defineStore('filter', () => {
+  const account = useAccountStore();
+  const storage = useStorageStore();
+  const context = computed<SearchContext>(() => ({
+    accounts: new Map(account.accounts.map(a => [a.openid, a])),
+    marks: storage.marks,
+  }));
+  function searchHit(m: MatchRecord) {
+    return searchMatch(m, keywords(filters.value.query), context.value);
+  }
   const filters = ref<FilterState>(normalizeVisibleFilters(loadFilters()));
   const filterBarOpen = ref(loadOpen());
   const refreshScanMode = ref<ScrapeMode>(loadRefreshScanMode());
@@ -118,7 +129,7 @@ export const useFilterStore = defineStore('filter', () => {
   }
 
   function applyToMatches(accountMatches: MatchRecord[]) {
-    return applyFilters(accountMatches, filters.value);
+    return applyFilters(accountMatches, filters.value, context.value);
   }
 
   // Per-account filtered counts for sidebar numbers.
@@ -133,7 +144,7 @@ export const useFilterStore = defineStore('filter', () => {
     realAccounts: Array<{ openid: string; error?: string; errorCode?: string }>,
   ) {
     const counts = new Map<string, number>();
-    const filtered = applyFilters(matches, filters.value);
+    const filtered = applyFilters(matches, filters.value, context.value);
     counts.set(ALL_ACCOUNTS, filtered.length);
     for (const m of filtered) {
       counts.set(m.openID, (counts.get(m.openID) ?? 0) + 1);
@@ -151,6 +162,6 @@ export const useFilterStore = defineStore('filter', () => {
     setFilters, clearFilter, pruneForScope,
     toggleFilterBar, setFilterBarOpen, setScanMode,
     focusSection, clearScrollTarget,
-    applyToMatches, filteredAccountCounts,
+    applyToMatches, filteredAccountCounts, searchHit, context,
   };
 });

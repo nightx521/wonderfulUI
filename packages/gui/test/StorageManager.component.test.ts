@@ -6,6 +6,7 @@ import type { MatchRecord } from '@wonderful-ui/parser';
 import { useAccountStore } from '../src/stores/account.ts';
 import { matchKey } from '../src/utils/storage.ts';
 import { useStorageStore } from '../src/stores/storage.ts';
+import NoteEditor from '../src/components/storage/NoteEditor.vue';
 import StorageManager from '../src/components/storage/StorageManager.vue';
 import { invoke } from '../src/tauri-adapter.ts';
 
@@ -19,7 +20,7 @@ const account = crypto.randomUUID();
 const matchId = crypto.randomUUID();
 function item(id: string, favorite = false, deletedAt = 0) {
   return {
-    id, name: id + '.mp4', favorite, deletedAt, expiresAt: deletedAt + 7 * 86400000, bytes: 500,
+    id, name: id + '.mp4', note: '', favorite, deletedAt, expiresAt: deletedAt + 7 * 86400000, bytes: 500,
     refs: [{ account, matchId, kind: '死亡集锦', path: id + '.mp4', time: Date.now() }],
   };
 }
@@ -65,7 +66,7 @@ test('select all skips favorites, changing filters clears selection and cancel s
   const wrapper = await setup();
   await click('全选');
   expect(document.body.textContent).toContain('已选 1 个');
-  expect(document.querySelector('.clip input:disabled')).toBeTruthy();
+  expect(document.querySelector('.clip input:not(:disabled):not(:checked)')).toBeTruthy();
   await click('反选');
   expect(document.body.textContent).toContain('已选 0 个');
   await click('反选');
@@ -153,7 +154,7 @@ test('stars protect immediately without a confirmation, paging and sorting keep 
   await press('nav[aria-label="视频管理"] button:nth-child(2)');
   expect(document.querySelectorAll('.clip')).toHaveLength(2);
   await click('全选');
-  expect(document.body.textContent).not.toContain('移入回收站');
+  expect(document.body.textContent).toContain('移入回收站 · 2');
   await press('button[aria-label="取消收藏"]');
   expect(document.querySelectorAll('.clip')).toHaveLength(1);
   wrapper.unmount();
@@ -166,7 +167,7 @@ test('a failed star reconciles the inventory and restores a still eligible selec
   await press('button[aria-label="收藏"]');
   expect(document.body.textContent).toContain('收藏未全部保存');
   expect(document.body.textContent).toContain('已选 1 个');
-  expect(document.querySelectorAll('.clip input:disabled')).toHaveLength(1);
+  expect(document.querySelectorAll('.clip input:checked')).toHaveLength(1);
   wrapper.unmount();
 });
 
@@ -199,5 +200,136 @@ test('whole match skips favorites and explicitly clearing scope survives tab cha
   await press('button[aria-label="成就"]');
   await press('input[aria-label="MVP"]');
   expect(document.querySelectorAll('.clip')).toHaveLength(2);
+  wrapper.unmount();
+});
+
+test.each(['skip', 'include'])('manual favorite selection requires an extra decision: %s', async choice => {
+  const wrapper = await setup();
+  await click('全选');
+  await press('.clip input:not(:checked)');
+  await click('移入回收站 · 2');
+  await click('确认移入回收站');
+  expect(document.body.textContent).toContain('包含 1 个收藏视频');
+  expect(invoke).not.toHaveBeenCalledWith('storage_apply', expect.anything());
+  await click(choice === 'skip' ? '跳过收藏' : '全部移入回收站');
+  expect(invoke).toHaveBeenCalledWith('storage_apply', choice === 'skip'
+    ? { action: 'trash', ids: ['clip'] }
+    : { action: 'trash', ids: ['favorite', 'clip'], confirmedFavorites: ['favorite'] });
+  wrapper.unmount();
+});
+
+test('undo restores only returned bin ids even when the move partially fails', async () => {
+  const wrapper = await setup();
+  await click('全选');
+  await click('移入回收站 · 1');
+  const movedIds = [crypto.randomUUID()];
+  vi.mocked(invoke).mockResolvedValueOnce({ done: 1, movedIds, bytes: 1, failures: ['test'], cancelled: false });
+  await click('确认移入回收站');
+  await click('撤销');
+  expect(invoke).toHaveBeenCalledWith('storage_apply', { action: 'restore', ids: movedIds });
+  expect(useStorageStore().undoBatch).toBeNull();
+  wrapper.unmount();
+});
+
+test('undo expires after eight seconds', async () => {
+  vi.useFakeTimers();
+  try {
+    setActivePinia(createPinia());
+    const store = useStorageStore();
+    store.offerUndo([crypto.randomUUID()], 'test');
+    vi.advanceTimersByTime(7999);
+    expect(store.undoBatch).toBeTruthy();
+    vi.advanceTimersByTime(1);
+    expect(store.undoBatch).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+test('note search narrows the selection without protecting unstarred videos', async () => {
+  const wrapper = await setup(false, [item('other'), { ...item('noted'), note: '翻盘' }]);
+  await press('.only-noted input');
+  expect(document.querySelectorAll('.clip')).toHaveLength(1);
+  await press('.only-noted input');
+  const input = document.querySelector<HTMLInputElement>('.clip-search')!;
+  input.value = '翻盘';
+  input.dispatchEvent(new Event('input'));
+  await click('全选');
+  expect(document.querySelectorAll('.clip')).toHaveLength(1);
+  expect(document.body.textContent).toContain('已选 1 个');
+  document.querySelector('.clip')!.dispatchEvent(new MouseEvent('contextmenu'));
+  await nextTick();
+  await click('编辑备注');
+  expect(useStorageStore().editing?.item.note).toBe('翻盘');
+  wrapper.unmount();
+});
+
+test('preview shortcuts step through visible videos and never move a file', async () => {
+  const wrapper = await setup();
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  async function key(key: string) {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    await flushPromises();
+  }
+  await press('button[aria-label="预览"]');
+  await key('ArrowDown');
+  expect(document.querySelector('video')?.getAttribute('src')).toBe('clip.mp4');
+  await key('ArrowRight');
+  expect(document.querySelector('video')?.currentTime).toBe(5);
+  await key('ArrowLeft');
+  expect(document.querySelector('video')?.currentTime).toBe(0);
+  await key(' ');
+  expect(play).toHaveBeenCalled();
+  await key('f');
+  expect(invoke).toHaveBeenCalledWith('storage_apply', { action: 'favorite', ids: ['clip'] });
+  await key('ArrowUp');
+  expect(document.querySelector('video')?.getAttribute('src')).toBe('favorite.mp4');
+  await key('Escape');
+  expect(document.querySelector('video')).toBeNull();
+  pause.mockRestore();
+  play.mockRestore();
+  wrapper.unmount();
+});
+
+test('note editor validates length, keeps drafts on failure, and shares saved text with search', async () => {
+  const wrapper = await setup();
+  await press('button[aria-label="添加备注"]');
+  const storage = useStorageStore();
+  const editor = mount(NoteEditor, { attachTo: document.body });
+  await flushPromises();
+  const textarea = document.querySelector('textarea')!;
+  textarea.value = '字'.repeat(501);
+  textarea.dispatchEvent(new Event('input'));
+  await nextTick();
+  expect(document.querySelector<HTMLButtonElement>('.video-note-backdrop .primary')!.disabled).toBe(true);
+  textarea.value = ' 我的一局 ';
+  textarea.dispatchEvent(new Event('input'));
+  await nextTick();
+  vi.mocked(invoke).mockRejectedValueOnce(new Error('test'));
+  await click('保存');
+  expect(document.body.textContent).toContain('未保存');
+  await click('保存');
+  expect(invoke).toHaveBeenCalledWith('storage_note', { id: 'favorite', note: '我的一局' });
+  expect(storage.marks.get('favorite.mp4')?.note).toBe('我的一局');
+  expect(storage.editing).toBeNull();
+  editor.unmount();
+  wrapper.unmount();
+});
+
+test('home star feedback is immediate, rolls back on failure and notes use registered ids', async () => {
+  const wrapper = await setup();
+  const storage = useStorageStore();
+  vi.mocked(invoke).mockResolvedValueOnce({ items: files, days: 7 }).mockRejectedValueOnce(new Error('test'));
+  const failure = storage.homeAction('clip.mp4', 'star');
+  expect(storage.pendingStar?.active).toBe(true);
+  await failure;
+  expect(storage.pendingStar).toBeNull();
+  expect(storage.marks.get('clip.mp4')).toBeUndefined();
+  await storage.homeAction('clip.mp4', 'star');
+  expect(storage.marks.get('clip.mp4')?.favorite).toBe(true);
+  await storage.homeAction('clip.mp4', 'note');
+  expect(storage.editing?.item.id).toBe('clip');
+  storage.editing = null;
+  await storage.homeAction('unknown.mp4', 'note');
+  expect(storage.editing).toBeNull();
   wrapper.unmount();
 });

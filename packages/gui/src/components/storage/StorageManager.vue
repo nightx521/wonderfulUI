@@ -11,6 +11,10 @@ import { fmtBytes } from '../../utils/library-stats.ts';
 import { agentCn, mapCn, modeCn } from '../../utils/filters.ts';
 import WIcon from '../common/WIcon.vue';
 import StorageFilters from './StorageFilters.vue';
+import StarButton from './StarButton.vue';
+import { useFilterStore } from '../../stores/filter.ts';
+import { keywords, searchMatch, searchDetached } from '../../utils/video-search.ts';
+import { placeMenuNearCursor } from '../../utils/context-menu.ts';
 import StorageClip from './StorageClip.vue';
 import {
   cleared, emptyFilter, filterItems, inScope, recordKey, refKey, sortItems, storageRows, totalSize,
@@ -22,6 +26,11 @@ const storage = useStorageStore();
 const account = useAccountStore();
 const ui = useUiStore();
 const detail = useDetailStore();
+const filterStore = useFilterStore();
+const query = ref('');
+const noted = ref(false);
+const menu = shallowRef<{ item: StorageItem; x: number; y: number } | null>(null);
+const confirmStars = ref(false);
 const request = storage.request!;
 const dialog = ref<HTMLElement | null>(null);
 const { onDialogTab } = useDialogFocus(dialog, () => !!storage.request, 'storage');
@@ -43,7 +52,13 @@ const error = ref('');
 const feedback = ref('');
 const failures = ref<string[]>([]);
 const pending = shallowRef<{ action: StorageAction; items: StorageItem[]; emptyAll: boolean } | null>(null);
+const pendingStars = computed(() => pending.value?.items.filter(i => i.favorite) ?? []);
 const preview = ref('');
+const media = ref<HTMLVideoElement | null>(null);
+const playingId = ref('');
+const playing = computed(() => snapshot.value.items.find(i => i.id === playingId.value));
+const playlist = shallowRef<string[]>([]);
+const position = computed(() => playlist.value.indexOf(playingId.value));
 const selected = ref(new Set<string>());
 const progress = ref(0);
 const page = ref(1);
@@ -58,15 +73,30 @@ const currentMatch = computed(() => request.wholeMatch && scope.value && request
   ? library.value.get(request.scope[0]) : null);
 const rows = computed(() => {
   const source = bin.value ? inBin.value : tab.value === 'favorites' ? favorites.value : available.value;
-  return storageRows(source.filter(item => inScope(item, scope.value, request.kinds)), library.value);
+  const terms = keywords(query.value);
+  return storageRows(source.filter(item => {
+    if (noted.value && !item.note) return false;
+    if (!inScope(item, scope.value, request.kinds)) return false;
+    if (scope.value && request.paths && !item.refs.every(r => request.paths!.has(r.path))) return false;
+    if (!terms.length) return true;
+    return item.refs.every(r => {
+      const m = library.value.get(refKey(r));
+      if (!m) return searchDetached(terms, [item.note || '', item.name, r.kind, r.map || '', accountName(r)]);
+      const video = m.videos.find(v => v.video_id === r.videoId && v.video_src === r.path);
+      return !!searchMatch(m, terms, filterStore.context, {
+        path: r.path, note: item.note, kind: r.kind, name: video?.video_name || item.name,
+      });
+    });
+  }), library.value);
 });
 const filtered = computed(() => filterItems(rows.value, filters.value));
 const visible = computed(() => sortItems(filtered.value, order.value));
 const shown = computed(() => visible.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 const pages = computed(() => Math.max(1, Math.ceil(visible.value.length / pageSize)));
-const selectable = (v: StorageItem) => !v.problem && (tab.value !== 'library' || !v.favorite);
+const selectable = (v: StorageItem) => !v.problem;
 const candidates = computed(() => filtered.value.map(r => r.item).filter(selectable));
-const protectedCount = computed(() => filtered.value.filter(r => r.item.favorite).length);
+const protectedCount = computed(() => filtered.value.filter(r => r.item.favorite && !selected.value.has(r.item.id)).length);
+const unstarred = computed(() => selectedItems.value.filter(i => !i.favorite));
 const selectedItems = computed(() => candidates.value.filter(v => selected.value.has(v.id)));
 const visibleSize = computed(() => totalSize(filtered.value.map(r => r.item)));
 const blocked = computed(() => inBin.value.filter(i => i.problem).length);
@@ -83,12 +113,14 @@ function resetSelection() {
   page.value = 1;
   if (list.value) list.value.scrollTop = 0;
 }
-watch(filters, resetSelection, { deep: true, flush: 'sync' });
+watch([filters, query, noted], resetSelection, { deep: true, flush: 'sync' });
 watch(page, () => { if (list.value) list.value.scrollTop = 0; });
 watch(pages, n => { if (page.value > n) page.value = n; });
 function changeTab(next: StorageTab) {
   if (tab.value === next) return;
   tab.value = next;
+  query.value = '';
+  noted.value = false;
   filters.value = emptyFilter();
   order.value = next === 'bin' ? 'expiry' : 'largest';
 }
@@ -97,7 +129,11 @@ function clearScope() {
   filters.value = emptyFilter();
 }
 function toggleAll(invert = false) {
-  selected.value = new Set(candidates.value.filter(v => !invert || !selected.value.has(v.id)).map(v => v.id));
+  const before = selected.value;
+  selected.value = new Set(candidates.value.filter(v => {
+    if (tab.value === 'library' && v.favorite) return before.has(v.id);
+    return !invert || !before.has(v.id);
+  }).map(v => v.id));
 }
 function select(item: StorageItem) {
   if (!selectable(item)) return;
@@ -109,7 +145,7 @@ function updateStars(ids: Set<string>, value: boolean) {
     ids.has(i.id) ? { ...i, favorite: value } : i) };
 }
 async function setStars(items: StorageItem[], value: boolean) {
-  if (saving.value || !items.length) return;
+  if (saving.value || loading.value || !items.length) return;
   const ids = new Set(items.map(i => i.id));
   const selection = selected.value;
   const previous = new Set(selection);
@@ -123,16 +159,14 @@ async function setStars(items: StorageItem[], value: boolean) {
     const action = value ? 'favorite' : 'unfavorite';
     const report = await invoke<StorageReport>('storage_apply', { action, ids: [...ids] });
     if (report.done !== ids.size) throw new Error();
-    if (request.path) {
-      ui.showToast(value ? '已收藏' : '已取消收藏');
-      storage.request = null;
-    }
+    storage.updateMarks(snapshot.value.items, true);
   } catch {
     updateStars(ids, !value);
     // A batch can partially succeed. Reconcile it without discarding unrelated choices.
     try { snapshot.value = await invoke<Inventory>('storage_inventory'); } catch { /* Keep last known state. */ }
+    storage.updateMarks(snapshot.value.items, true);
     if (selected.value === selection) {
-      for (const v of candidates.value) if (previous.has(v.id) && ids.has(v.id)) selected.value.add(v.id);
+      for (const v of candidates.value) if (previous.has(v.id) && ids.has(v.id) && (tab.value !== 'library' || !v.favorite)) selected.value.add(v.id);
       page.value = Math.min(previousPage, pages.value);
       await nextTick();
       if (list.value) list.value.scrollTop = scroll;
@@ -143,10 +177,11 @@ async function setStars(items: StorageItem[], value: boolean) {
 function focusDialog() { void nextTick(() => dialog.value?.focus()); }
 let savedOffset = 0;
 function review(action: StorageAction, items: StorageItem[]) {
-  if (saving.value || (loading.value && !request.path)) return;
+  if (saving.value || busy.value || (loading.value && !request.path)) return;
   savedOffset = list.value?.scrollTop ?? 0;
-  const targets = items.filter(i => !i.problem && (action !== 'trash' || !i.favorite));
-  if (!targets.length) { error.value = '没有可操作的视频，请检查收藏保护或文件状态。'; return; }
+  confirmStars.value = false;
+  const targets = items.filter(i => !i.problem);
+  if (!targets.length) { error.value = '没有可操作的视频，请检查文件状态。'; return; }
   pending.value = { action, items: targets, emptyAll: action === 'purge' && items === inBin.value };
   error.value = '';
   focusDialog();
@@ -157,14 +192,13 @@ async function refresh(initial = false) {
   error.value = '';
   try {
     snapshot.value = await invoke<Inventory>('storage_inventory');
+    storage.updateMarks(snapshot.value.items, true);
     now.value = Date.now();
     resetSelection();
     if (initial && request.wholeMatch) toggleAll();
     if (initial && request.path) {
       const item = available.value.find(v => v.refs.some(r => r.path === request.path));
       if (!item || item.problem) error.value = item?.problem ?? '未找到视频，请刷新资料库。';
-      else if (request.intent === 'trash' && item.favorite) error.value = '已保护收藏视频，请先取消收藏。';
-      else if (request.intent === 'star') await setStars([item], !item.favorite);
       else review('trash', [item]);
     }
   } catch { error.value = '未能读取视频清单，请检查磁盘后重试。'; }
@@ -181,40 +215,95 @@ async function syncLibrary() {
   }
 }
 
-async function commit() {
+async function undo() {
+  if (loading.value || saving.value) return;
+  loading.value = true;
+  feedback.value = await storage.undo();
+  failures.value = [];
+  await refresh();
+}
+async function commit(choice?: 'include' | 'skip') {
   if (!pending.value || busy.value) return;
-  const { action, items } = pending.value;
+  const { action } = pending.value;
+  const stars = pendingStars.value;
+  if (action === 'trash' && stars.length && !choice) {
+    confirmStars.value = true;
+    focusDialog();
+    return;
+  }
+  if (choice && !confirmStars.value) return;
+  const items = pending.value.items.filter(i => choice !== 'skip' || !i.favorite);
+  if (!items.length) return;
+  if (choice === 'skip') pending.value = { ...pending.value, items };
   busy.value = true;
   progress.value = 0;
   feedback.value = '';
   failures.value = [];
   let result: StorageReport | null = null;
   try {
-    result = await invoke<StorageReport>('storage_apply', { action, ids: items.map(i => i.id) });
+    result = await invoke<StorageReport>('storage_apply', {
+      action, ids: items.map(i => i.id),
+      ...(choice === 'include' ? { confirmedFavorites: stars.map(i => i.id) } : {}),
+    });
     failures.value = result.failures;
-    const size = action === 'purge' ? '，已清理 ' + fmtBytes(result.bytes) : '';
+    const size = action === 'purge' ? '，已清理 ' + fmtBytes(result.bytes) : ' · ' + fmtBytes(result.bytes);
     feedback.value = (result.cancelled ? '已停止 · ' : '') + verbs[action] + ' ' + result.done + ' 个视频' + size;
   } catch { failures.value = ['操作中断，请刷新后核对文件状态。']; }
   try {
     if (action === 'trash' || action === 'restore') await syncLibrary();
   } catch { failures.value.push('列表刷新失败，请重新打开应用。'); }
   pending.value = null;
+  confirmStars.value = false;
   await refresh();
+  if (action === 'trash' && result?.movedIds?.length) storage.offerUndo(result.movedIds, feedback.value);
+  if (action !== 'trash' && storage.undoBatch) {
+    const affected = new Set(items.map(i => i.id));
+    if (storage.undoBatch.ids.some(id => affected.has(id))) storage.offerUndo([], '');
+  }
   busy.value = false;
   if (request.path && result?.done && !failures.value.length && !error.value) {
-    ui.showToast(feedback.value);
+    if (!storage.undoBatch) ui.showToast(feedback.value);
     storage.request = null;
   }
   else focusDialog();
 }
 
+function edit(item: StorageItem) {
+  menu.value = null;
+  if (loading.value || saving.value) return;
+  media.value?.pause();
+  storage.editing = { item, onSaved(note) {
+    snapshot.value = { ...snapshot.value, items: snapshot.value.items.map(v =>
+      v.id === item.id ? { ...v, note } : v) };
+    if (!visible.value.some(row => row.item.id === item.id)) selected.value.delete(item.id);
+  } };
+}
+function openMenu(e: MouseEvent, item: StorageItem) {
+  const pos = placeMenuNearCursor({ x: e.clientX, y: e.clientY }, { width: 174, height: 170 },
+    { width: window.innerWidth, height: window.innerHeight });
+  menu.value = { item, ...pos };
+}
+function dismissMenu(e: Event) {
+  if (!(e.target as Element)?.closest?.('.clip-menu')) menu.value = null;
+}
+
+function step(delta: number) {
+  const id = playlist.value[position.value + delta];
+  const next = id && snapshot.value.items.find(v => v.id === id);
+  if (next) void play(next);
+}
 async function play(item: StorageItem) {
-  if (loading.value || item.problem || saving.value) return;
-  savedOffset = list.value?.scrollTop ?? 0;
+  if (loading.value || item.problem || saving.value || busy.value) return;
+  if (!preview.value) {
+    savedOffset = list.value?.scrollTop ?? 0;
+    playlist.value = visible.value.filter(r => !r.item.problem).map(r => r.item.id);
+  }
+  media.value?.pause();
   loading.value = true;
   error.value = '';
   try {
     const path = item.deletedAt ? await invoke<string>('storage_preview', { id: item.id }) : item.refs[0]!.path;
+    playingId.value = item.id;
     preview.value = convertFileSrc(path);
     focusDialog();
   } catch { error.value = '预览失败，文件不可用或已变化。'; }
@@ -224,6 +313,7 @@ function close() {
   if (busy.value || saving.value || loading.value) return;
   error.value = '';
   if (preview.value) {
+    playingId.value = '';
     preview.value = '';
     void invoke('storage_preview', { id: null }).catch(() => {});
   } else if (pending.value && !request.path) pending.value = null;
@@ -232,10 +322,30 @@ function close() {
   focusDialog();
 }
 function escape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && ownsTopModalLayer('storage')) {
+  if (!ownsTopModalLayer('storage') || event.isComposing) return;
+  if (event.key === 'Escape') {
     event.stopPropagation();
     event.preventDefault();
-    if (!filterBar.value?.dismiss()) close();
+    if (menu.value) menu.value = null;
+    else if (!filterBar.value?.dismiss()) close();
+    return;
+  }
+  const video = media.value;
+  const item = playing.value;
+  if (!video || !item || event.altKey || event.ctrlKey || event.metaKey || loading.value || saving.value) return;
+  const key = event.key.toLowerCase();
+  if (!['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'f'].includes(key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat && !['arrowleft', 'arrowright'].includes(key)) return;
+  if (key === 'arrowup' || key === 'arrowdown') step(key === 'arrowup' ? -1 : 1);
+  if (key === 'arrowleft' || key === 'arrowright') {
+    video.currentTime = Math.min(video.duration || Infinity, Math.max(0, video.currentTime + (key === 'arrowleft' ? -5 : 5)));
+  }
+  if (key === 'f' && !item.deletedAt) void setStars([item], !item.favorite);
+  if (key === ' ') {
+    if (video.paused) void video.play().catch(() => { error.value = '无法播放此视频。'; });
+    else video.pause();
   }
 }
 const listeners: UnlistenFn[] = [];
@@ -244,11 +354,12 @@ let timer = 0;
 onMounted(async () => {
   timer = window.setInterval(() => { now.value = Date.now(); }, 60_000);
   window.addEventListener('keydown', escape, true);
+  document.addEventListener('pointerdown', dismissMenu, true);
   void refresh(true);
   for (const unsubscribe of await Promise.all([
     listen<number>('wui://storage-progress', e => { progress.value = e.payload; }),
     listen<number>('wui://storage-expired', () => {
-      if (bin.value && !busy.value && !loading.value && !pending.value && !preview.value) void refresh();
+      if (bin.value && !busy.value && !loading.value && !pending.value && !preview.value && !storage.editing) void refresh();
     }),
   ])) {
     if (disposed) unsubscribe(); else listeners.push(unsubscribe);
@@ -259,6 +370,7 @@ onUnmounted(() => {
   if (preview.value) void invoke('storage_preview', { id: null }).catch(() => {});
   window.clearInterval(timer);
   window.removeEventListener('keydown', escape, true);
+  document.removeEventListener('pointerdown', dismissMenu, true);
   listeners.forEach(fn => fn());
 });
 </script>
@@ -269,7 +381,7 @@ onUnmounted(() => {
       <section ref="dialog" class="manager" :class="{ review: pending, maximized: maximized && !pending, compact: currentMatch && !pending && !maximized && !preview }" role="dialog" aria-modal="true"
         aria-labelledby="storage-title" tabindex="-1" @keydown.tab="onDialogTab">
         <header>
-          <h2 id="storage-title">{{ preview ? '视频预览' : pending ? (pending.emptyAll ? '清空整个回收站' : verbs[pending.action]) : currentMatch ? '管理本局视频' : '视频管理' }}</h2>
+          <h2 id="storage-title">{{ preview ? '视频预览' : pending ? (confirmStars ? '确认移入收藏视频' : pending.emptyAll ? '清空整个回收站' : verbs[pending.action]) : currentMatch ? '管理本局视频' : '视频管理' }}</h2>
           <span v-if="!pending && !preview && !currentMatch" class="sub">本机文件 · {{ fmtBytes(sum) }}</span>
           <button v-if="!pending" type="button" class="icon push" :aria-label="maximized ? '还原窗口' : '最大化'"
             :title="maximized ? '还原窗口' : '最大化'" @click="maximized = !maximized">
@@ -278,11 +390,23 @@ onUnmounted(() => {
           <button type="button" class="icon close" :class="{ push: pending }" :disabled="busy || loading || saving" aria-label="关闭" @click="close"><WIcon icon="ph:x" :size="17" /></button>
         </header>
         <template v-if="preview">
-          <video :src="preview" controls autoplay controlslist="nodownload" @error="error = '浏览器无法解码此视频。'" />
+          <video ref="media" :key="playingId" :src="preview" controls autoplay controlslist="nodownload" @error="error = '浏览器无法解码此视频。'" />
+          <footer v-if="playing" class="preview-bar">
+            <button title="上一个 ↑" :disabled="!position || saving || loading" @click="step(-1)">上一个</button>
+            <span>{{ position + 1 }} / {{ playlist.length }}</span>
+            <button title="下一个 ↓" :disabled="position + 1 >= playlist.length || saving || loading" @click="step(1)">下一个</button>
+            <span class="sub">空格 播放 / 暂停 · ← → 5 秒{{ bin ? '' : ' · F 收藏' }}</span>
+            <span class="preview-title push" :title="playing.note || playing.name">{{ playing.note || playing.refs[0]?.kind }}</span>
+            <button :disabled="saving || loading" @click="edit(playing)">{{ playing.note ? '编辑备注' : '添加备注' }}</button>
+            <StarButton v-if="!bin" :active="playing.favorite" :disabled="saving || loading" @click="setStars([playing], !playing.favorite)" />
+          </footer>
         </template>
         <template v-else-if="pending">
           <div class="notice">
             <strong>{{ pending.items.length }} 个视频 · {{ fmtBytes(totalSize(pending.items)) }}</strong>
+            <p v-if="pendingStars.length && pending.action !== 'restore'" class="warn" role="alert">
+              包含 {{ pendingStars.length }} 个收藏视频。{{ pending.action === 'trash' ? '还原会恢复收藏和备注，到期后将一并删除。' : '收藏和备注也将永久删除。' }}
+            </p>
             <p v-if="pending.emptyAll" class="warn">将清空所有账户的回收站，包括被筛选隐藏的视频。</p>
             <p v-if="pending.action === 'trash'">
               将从原位置移走，ACLOS 中可能无法播放。可在 {{ snapshot.days }} 天内还原，到期后自动彻底删除。移入时不会释放空间。
@@ -294,7 +418,7 @@ onUnmounted(() => {
           </div>
           <ul class="file-list">
             <li v-for="item in pending.items" :key="item.id">
-              <strong>{{ item.refs[0]?.kind }} · {{ fmtBytes(item.bytes) }}</strong>
+              <strong>{{ item.favorite ? '★ 收藏 · ' : '' }}{{ item.refs[0]?.kind }} · {{ fmtBytes(item.bytes) }}</strong>
               <div v-for="(r, index) in item.refs" :key="index" class="sub">{{ label(r) }}<br>{{ r.path }}</div>
             </li>
           </ul>
@@ -306,7 +430,11 @@ onUnmounted(() => {
             </template>
             <template v-else>
               <button class="push" @click="close">取消</button>
-              <button :class="pending.action === 'purge' ? 'permanent' : 'primary'" @click="commit">确认{{ verbs[pending.action] }}</button>
+              <template v-if="confirmStars">
+                <button v-if="pendingStars.length < pending.items.length" @click="commit('skip')">跳过收藏</button>
+                <button class="primary" @click="$event.detail < 2 && commit('include')">全部移入回收站</button>
+              </template>
+              <button v-else :class="pending.action === 'purge' ? 'permanent' : 'primary'" @click="commit()">确认{{ verbs[pending.action] }}</button>
             </template>
           </footer>
         </template>
@@ -338,11 +466,14 @@ onUnmounted(() => {
             <button :disabled="loading || !candidates.length" @click="toggleAll()">全选</button>
             <button :disabled="loading || !candidates.length" @click="toggleAll(true)">反选</button>
             <button :disabled="!selected.size" @click="selected = new Set()">取消选择</button>
+            <input v-model="query" class="clip-search" type="search" placeholder="搜索备注、视频、账户、英雄…" aria-label="搜索视频">
+            <label class="only-noted"><input v-model="noted" type="checkbox">有备注</label>
             <span class="sub push" aria-live="polite">{{ filtered.length }} 个视频 · {{ fmtBytes(visibleSize) }}</span>
             <button v-if="bin" class="danger" :disabled="!inBin.length || loading" @click="review('purge', inBin)">清空回收站</button>
           </div>
-          <div v-if="feedback || failures.length" role="status" class="result">
-            {{ feedback }}
+          <div v-if="feedback || failures.length || storage.undoBatch" role="status" class="result">
+            {{ storage.undoBatch?.message || feedback }}
+            <button v-if="storage.undoBatch" class="undo" :disabled="loading || saving" @click="undo">撤销</button>
             <details v-if="failures.length"><summary>未完成 {{ failures.length }} 项，查看原因</summary>
               <div v-for="(failure, i) in failures" :key="i">{{ failure }}</div>
             </details>
@@ -357,6 +488,7 @@ onUnmounted(() => {
                 :account="accountName(row.item.refs[0]!)" :date="date(row.item.refs[0]!.time)"
                 :checked="selected.has(row.item.id)" :selectable="selectable(row.item)" :saving="saving" :now="now"
                 @select="select(row.item)" @star="setStars([row.item], !row.item.favorite)"
+                @edit="edit(row.item)" @menu="openMenu($event, row.item)"
                 @preview="play(row.item)" @restore="review('restore', [row.item])" />
             </template>
           </div>
@@ -371,13 +503,23 @@ onUnmounted(() => {
               <button class="push" :disabled="!selectedItems.length || loading" @click="review('restore', selectedItems)">还原所选</button>
               <button class="danger" :disabled="!selectedItems.length || loading" @click="review('purge', selectedItems)">彻底删除</button>
             </template>
-            <button v-else-if="tab === 'favorites'" class="push" :disabled="!selectedItems.length || saving" @click="setStars(selectedItems, false)">取消所选收藏</button>
             <template v-else>
-              <button class="push" :disabled="!selectedItems.length || loading || saving" @click="setStars(selectedItems, true)">收藏所选</button>
+              <button v-if="tab === 'favorites'" class="push" :disabled="!selectedItems.length || saving || loading" @click="setStars(selectedItems, false)">取消所选收藏</button>
+              <button v-else class="push" :disabled="!unstarred.length || loading || saving" @click="setStars(unstarred, true)">收藏所选</button>
               <button class="primary" :disabled="!selectedItems.length || loading || saving" @click="review('trash', selectedItems)">移入回收站{{ selectedItems.length ? ' · ' + selectedItems.length : '' }}</button>
             </template>
           </footer>
         </template>
+        <div v-if="menu" class="clip-menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+          @click="menu = null" @contextmenu.prevent>
+          <button role="menuitem" :disabled="!!menu.item.problem" @click="play(menu.item)">预览</button>
+          <button role="menuitem" @click="edit(menu.item)">{{ menu.item.note ? '编辑备注' : '添加备注' }}</button>
+          <template v-if="!bin">
+            <button role="menuitem" :disabled="!!menu.item.problem" @click="setStars([menu.item], !menu.item.favorite)">{{ menu.item.favorite ? '取消收藏' : '收藏' }}</button>
+            <button role="menuitem" :disabled="!!menu.item.problem" class="danger" @click="review('trash', [menu.item])">移入回收站</button>
+          </template>
+          <button v-else role="menuitem" :disabled="!!menu.item.problem" @click="review('restore', [menu.item])">还原</button>
+        </div>
         <div v-if="error" class="result danger" role="alert">{{ error }}</div>
       </section>
     </div>
@@ -447,4 +589,13 @@ footer { background: var(--surface-2); padding-block: 14px; border-top: 1px soli
 progress { flex: 1; accent-color: var(--accent); }
 .empty { text-align: center; padding: 45px; color: var(--ink-2); }
 video { width: 100%; flex: 1; min-height: 0; background: black; }
+.clip-search { margin-left: 8px; width: clamp(180px, 24vw, 300px); font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--border); padding: 7px 10px; border-radius: var(--radius); color-scheme: dark; }
+.clip-search:focus { outline: 1px solid var(--accent); }
+.only-noted { display: flex; gap: 4px; align-items: center; cursor: pointer; color: var(--ink-2); }
+.only-noted input { accent-color: var(--accent); }
+.clip-menu { z-index: 4; position: fixed; display: grid; width: 170px; padding: 6px; background: var(--surface-2); box-shadow: 0 8px 30px #0009; border-radius: 8px; border: 1px solid var(--border); }
+.clip-menu button { height: 35px; background: transparent; }
+.clip-menu button:hover { background: var(--surface-3); }
+.preview-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24%; }
+.undo { margin-left: 12px; color: var(--accent-hi); }
 </style>

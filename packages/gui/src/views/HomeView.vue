@@ -16,7 +16,7 @@
           <span v-if="filter.activeCount > 0" class="scope-filter-toggle-count">{{ filter.activeCount }}</span>
         </button>
         <button type="button" class="storage-batch" :disabled="account.scraping || !filteredMatches.length"
-          @click="storage.open({ tab: 'library', scope: filteredMatches.map(recordKey), kinds: [...filter.filters.videoTypes] })">批量管理</button>
+          @click="openBatch">批量管理</button>
       </div>
       <div class="pane-head-right">
         <span class="pane-sub">
@@ -77,6 +77,7 @@
           v-for="item in visibleMatches"
           :key="item.match.matches_id"
           :match="item.match"
+          :reason="filter.filters.query.trim() ? filter.searchHit(item.match)?.reason : ''"
           :style="{ position: 'absolute', top: '0', left: '0', right: '0', transform: 'translateY(' + item.y + 'px)' }"
           :is-selected="item.match.matches_id === detail.selectedMatch?.matches_id"
           :is-focused="showKeyboardActive && item.match.matches_id === focusedId"
@@ -188,6 +189,20 @@ const accountMatches = computed(() => {
 });
 
 const filteredMatches = computed(() => filter.applyToMatches(accountMatches.value));
+function openBatch() {
+  const paths = new Set<string>();
+  const query = filter.filters.query.trim();
+  if (query) {
+    for (const m of filteredMatches.value) {
+      const hit = filter.searchHit(m);
+      if (!hit) continue;
+      for (const v of m.videos) if (!hit.paths || hit.paths.has(v.video_src)) paths.add(v.video_src);
+    }
+  }
+  storage.open({ tab: 'library', scope: filteredMatches.value.map(recordKey),
+    kinds: [...filter.filters.videoTypes], paths: query ? paths : undefined });
+}
+
 const selectedAccountError = computed(() => {
   const openid = account.selectedAccountId;
   if (!openid || openid === '__all__') return null;
@@ -232,6 +247,14 @@ const activeDescendantId = computed(() => {
 // Keep focusedId valid when the underlying list changes. Never seed the first
 // row on mount — that painted a permanent "selected" look on row 0.
 watch(filteredMatches, (list) => {
+  const current = router.currentRoute.value.params.id;
+  const searching = !!filter.filters.query.trim();
+  if ((current || searching) && !list.some(m => m.matches_id === current)) {
+    const next = list[0];
+    if (next || current) {
+      void router.replace(next ? { name: 'detail', params: { id: next.matches_id } } : { name: 'home' });
+    }
+  }
   focusedId.value = reconcileFocusedId(
     focusedId.value,
     detail.selectedMatch?.matches_id,

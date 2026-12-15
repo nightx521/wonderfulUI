@@ -4,6 +4,10 @@
   </Teleport>
   <div v-if="booted" class="app" :class="{ 'is-filter-open': filter.filterBarOpen }">
     <StorageManager v-if="storage.request" />
+    <NoteEditor v-if="storage.editing" />
+    <div v-if="storage.undoBatch && !storage.request" class="undo-toast" role="status">
+      {{ storage.undoBatch.message }} <button @click="storage.undo()">撤销</button>
+    </div>
     <OnboardingView v-if="showOnboarding" @retry="retryBoot" />
     <template v-else>
       <TopBar />
@@ -60,6 +64,7 @@ import {
   type StartupRefreshResult,
 } from './utils/startup-refresh.ts';
 
+import NoteEditor from './components/storage/NoteEditor.vue';
 import { useStorageStore } from './stores/storage.ts';
 
 const storage = useStorageStore();
@@ -72,6 +77,7 @@ const update = useUpdateStore();
 const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'));
 const bootRef = ref<InstanceType<typeof BootOverlay> | null>(null);
 const booted = ref(false);
+watch([booted, () => account.matches], ([ready]) => { if (ready) void storage.loadMarks(); });
 const bootError = ref<string | null>(null);
 let bootInflight: Promise<void> | null = null;
 let appDisposed = false;
@@ -391,4 +397,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+</style>
+
+<style scoped>
+.undo-toast { position: fixed; bottom: 25px; left: 50%; transform: translateX(-50%); display: flex; gap: 20px; align-items: center; background: var(--surface-2); box-shadow: 0 6px 30px #0008; padding: 12px 18px; border-radius: 8px; border: 1px solid var(--border); z-index: 1100; }
+.undo-toast button { color: var(--accent-hi); font-weight: var(--w-bold); cursor: pointer; }
 </style>

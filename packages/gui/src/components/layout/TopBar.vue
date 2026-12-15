@@ -11,7 +11,7 @@
       <input
         class="search"
         type="text"
-        placeholder="搜索 英雄 / 地图 / 模式 / 短码"
+        placeholder="搜索账户、英雄、地图、模式、视频或备注"
         :value="filter.filters.query"
         aria-label="搜索高光"
         @input="onQueryInput"

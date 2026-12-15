@@ -425,7 +425,7 @@ describe('visible filter normalization', () => {
   });
 });
 
-describe('fuse.js text search', () => {
+describe('literal keyword search', () => {
   test('legacy player preferences do not narrow the library after upgrading', () => {
     const fs = sanitizePersistedFilters({ playerQuery: 'OldQuery', playerMode: 'exact', queryMode: 'exact', heroes: ['捷风'] });
     expect(fs).not.toHaveProperty('playerQuery');
@@ -439,7 +439,7 @@ describe('fuse.js text search', () => {
     expect(result.length).toBe(2); // m1 + m3
   });
 
-  test('query matches EN hero name (fuzzy)', () => {
+  test('query matches EN hero name', () => {
     const fs: FilterState = { ...EMPTY_FILTERS, query: 'Sage' };
     const result = applyFilters(all, fs);
     expect(result.length).toBe(1);
@@ -518,5 +518,42 @@ describe('career-missing map/agent fallbacks', () => {
     expect(mapCn(m)).toBe('亚海悬城');
     expect(mapImageUrl(m)).toBe(lookupMapAsset('/Game/Maps/Ascent/Ascent')?.image);
     expect(heroImageUrl(m)).toBe(lookupAgentAsset('Jett')?.image);
+  });
+});
+
+describe('search uses visible labels, exact tags and literal per-video terms', () => {
+  const openID = crypto.randomUUID();
+  const tag = String(Math.floor(Math.random() * 90000) + 10000);
+  const nick = '合成' + crypto.randomUUID().slice(0, 6);
+  const m = mkMatch({ openID, matches_id: crypto.randomUUID(), mode: 'customgame',
+    videos: [mkVideo({ video_src: 'a.mp4' }), mkVideo({ video_src: 'b.mp4', video_type: '四杀时刻', video_name: '四杀时刻' })] });
+  const ctx = { accounts: new Map([[openID, { nick, tag, customName: '测试账户' }]]),
+    marks: new Map([['a.mp4', { note: '决胜局 翻盘' }]]) };
+  const search = (query: string) => applyFilters([m], { ...EMPTY_FILTERS, query }, ctx);
+
+  test('account tag and nickname work without indexing paths or hidden ids', () => {
+    for (const query of [tag, '#' + tag, nick, nick + '#' + tag, '测试账户', 'jEtT']) {
+      expect(search(query)).toEqual([m]);
+    }
+    for (const query of ['#' + tag.slice(1), 'mua', '/Maps/', 'game/maps', 'jtt', openID]) {
+      expect(search(query)).toEqual([]);
+    }
+  });
+
+  test('only the original match id or its prefix can match imported ids', () => {
+    const imported = { ...m, matches_id: 'history:' + crypto.randomUUID(), source_match_id: m.matches_id };
+    for (const query of [m.matches_id, m.matches_id.slice(0, 9)]) {
+      expect(applyFilters([imported], { ...EMPTY_FILTERS, query })).toEqual([imported]);
+    }
+    for (const query of [imported.matches_id, m.matches_id.slice(2), m.matches_id.slice(0, -1) + '!']) {
+      expect(applyFilters([imported], { ...EMPTY_FILTERS, query })).toEqual([]);
+    }
+  });
+
+  test('all words must match, with video type and note on the same recording', () => {
+    expect(search('  捷风   决胜局 翻盘 击杀')).toEqual([m]);
+    expect(search('四杀')).toEqual([m]);
+    expect(search('翻盘 四杀')).toHaveLength(0);
+    expect(search('翻盘 捷丰')).toHaveLength(0);
   });
 });

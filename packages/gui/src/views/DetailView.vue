@@ -108,6 +108,7 @@
             v-for="v in montages"
             :key="v.video_id"
             class="montage-card"
+          :class="{ 'video-hit': hitPaths?.has(v.video_src) }"
             @dblclick="playVideo(v)"
             @contextmenu.prevent="onVideoContextMenu($event, v)"
           >
@@ -128,6 +129,12 @@
               <div class="montage-title">{{ v.video_name }}</div>
               <div class="montage-meta">{{ fmtVideoMeta(v) }}</div>
             </div>
+            <StarButton v-if="v.video_src" class="card-star" :active="starred(v.video_src)"
+              :disabled="storage.changing" @click.stop="storage.homeAction(v.video_src, 'star')" />
+            <button v-if="storage.marks.get(v.video_src)?.note" type="button" class="clip-note"
+              :title="storage.marks.get(v.video_src)?.note" @dblclick.stop @click.stop="storage.homeAction(v.video_src, 'note')">
+              <WIcon icon="ph:file-text" :size="12" /><span>{{ storage.marks.get(v.video_src)?.note }}</span>
+            </button>
             <button
               class="btn btn-play"
               :disabled="!v.video_src"
@@ -161,6 +168,7 @@
               v-for="v in visibleMoments"
               :key="v.video_id"
               class="moment-card"
+            :class="{ 'video-hit': hitPaths?.has(v.video_src) }"
               @dblclick="playVideo(v)"
               @contextmenu.prevent="onVideoContextMenu($event, v)"
             >
@@ -181,6 +189,12 @@
                 <div class="moment-name">{{ v.video_name }}</div>
                 <div class="moment-duration">{{ fmtVideoMeta(v) }}</div>
               </div>
+              <StarButton v-if="v.video_src" class="card-star" :active="starred(v.video_src)"
+                :disabled="storage.changing" @click.stop="storage.homeAction(v.video_src, 'star')" />
+              <button v-if="storage.marks.get(v.video_src)?.note" type="button" class="clip-note"
+                :title="storage.marks.get(v.video_src)?.note" @dblclick.stop @click.stop="storage.homeAction(v.video_src, 'note')">
+                <WIcon icon="ph:file-text" :size="12" /><span>{{ storage.marks.get(v.video_src)?.note }}</span>
+              </button>
               <button
                 class="btn btn-play"
                 :disabled="!v.video_src"
@@ -236,7 +250,13 @@
           <span>在资源管理器中打开</span>
         </button>
         <button type="button" class="detail-video-context-item" role="menuitem"
-          :disabled="!videoCtxMenu?.path" @click="manageVideo('star')">管理收藏</button>
+          :disabled="!videoCtxMenu?.path || storage.changing" @click="manageVideo('star')">
+          <WIcon icon="ph:star" :size="14" />{{ storage.marks.get(videoCtxMenu?.path || '')?.favorite ? '取消收藏' : '收藏' }}
+        </button>
+        <button type="button" class="detail-video-context-item" role="menuitem"
+          :disabled="!videoCtxMenu?.path || storage.changing" @click="manageVideo('note')">
+          <WIcon icon="ph:pencil-simple" :size="14" />{{ storage.marks.get(videoCtxMenu?.path || '')?.note ? '编辑备注' : '添加备注' }}
+        </button>
         <button type="button" class="detail-video-context-item trash-action" role="menuitem"
           :disabled="!videoCtxMenu?.path" @click="manageVideo('trash')">移入回收站</button>
       </div>
@@ -281,11 +301,25 @@ const videoPosterErrors = ref(new Set<string>());
 const MONTAGE_TYPES = new Set(['击杀集锦', '死亡集锦']);
 const MOMENT_TYPE_ORDER_REF = ['三杀时刻', '四杀时刻', '五杀时刻', '进阶剪辑'];
 
+import StarButton from '../components/storage/StarButton.vue';
+import { useFilterStore } from '../stores/filter.ts';
 import { useStorageStore } from '../stores/storage.ts';
 import { recordKey, cleared } from '../utils/storage.ts';
 
 const storage = useStorageStore();
 const match = computed(() => detail.selectedMatch);
+function starred(path: string) {
+  return storage.pendingStar?.path === path ? storage.pendingStar.active : !!storage.marks.get(path)?.favorite;
+}
+const filter = useFilterStore();
+const hitPaths = computed(() => match.value && filter.filters.query.trim()
+  ? filter.searchHit(match.value)?.paths : null);
+watch(hitPaths, async paths => {
+  if (!paths?.size) return;
+  if (detail.momentFilter && !visibleMoments.value.some(v => paths.has(v.video_src))) detail.momentFilter = null;
+  await nextTick();
+  document.querySelector('.video-hit')?.scrollIntoView?.({ block: 'nearest' });
+}, { flush: 'post' });
 const agentName = computed(() => match.value ? agentCn(match.value) : '');
 const agentInitial = computed(() => agentName.value[0]?.toUpperCase() ?? '?');
 const statsHint = computed(() => match.value ? statsNote(match.value) : '');
@@ -528,10 +562,12 @@ function unbindVideoCtxListeners() {
   window.removeEventListener('scroll', closeVideoCtxMenu, true);
 }
 
-function manageVideo(intent: 'star' | 'trash') {
+function manageVideo(intent: 'star' | 'trash' | 'note') {
   const path = videoCtxMenu.value?.path;
   closeVideoCtxMenu();
-  if (path) storage.open({ tab: 'library', path, intent });
+  if (!path) return;
+  if (intent === 'trash') storage.open({ tab: 'library', path, intent });
+  else void storage.homeAction(path, intent);
 }
 
 function onRevealVideoInExplorer() {
@@ -915,6 +951,12 @@ onUnmounted(() => {
 .moment-cover .cover-placeholder {
   font-size: 28px; font-weight: var(--w-bold); color: var(--ink-3);
 }
+.video-hit { border-color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+.card-star.star-button { position: absolute; top: 6px; right: 39px; background: #0009; color: white; border-radius: 50%; height: 28px; width: 28px; }
+.card-star.star-button[aria-pressed=true] { color: var(--warn); }
+:is(.montage-card,.moment-card):not(:hover) .card-star[aria-pressed=false]:not(:focus-visible):not(.removed) { opacity: 0; }
+.clip-note { display: flex; align-items: center; gap: 4px; width: 100%; padding: 0 8px 7px; color: var(--warn); cursor: pointer; font-size: 12px; }
+.clip-note span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 
 <style>

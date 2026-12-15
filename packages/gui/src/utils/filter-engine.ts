@@ -1,6 +1,5 @@
 import type { MatchRecord } from '@wonderful-ui/parser';
-import Fuse from 'fuse.js';
-import { resolveMatchAgentLabel, resolveMatchMapLabel } from './valorant-assets.ts';
+import { keywords, searchMatch, type SearchContext } from './video-search.ts';
 import {
   createTable,
   getCoreRowModel,
@@ -48,37 +47,6 @@ const columns: ColumnDef<MatchRecord, unknown>[] = [
   })),
 ];
 
-let fuseCache: Fuse<MatchRecord> | null = null;
-let fuseMatches: MatchRecord[] | null = null;
-
-function getFuse(matches: MatchRecord[]): Fuse<MatchRecord> {
-  if (fuseMatches === matches && fuseCache) return fuseCache;
-  fuseCache = new Fuse(matches, {
-    keys: [
-      { name: 'cnHero', getFn: resolveMatchAgentLabel },
-      { name: 'enHero', getFn: (m: MatchRecord) => m.agent.agent_name },
-      { name: 'cnMap', getFn: resolveMatchMapLabel },
-      { name: 'cnMode', getFn: (m: MatchRecord) => CATEGORY_GETTERS.modes(m)[0] ?? '' },
-      { name: 'id', weight: 3, getFn: (m: MatchRecord) => m.matches_id },
-      { name: 'videoName', getFn: (m: MatchRecord) => m.videos.map(v => v.video_name).join(' ') },
-      { name: 'mapId', weight: 0.5, getFn: (m: MatchRecord) => m.map.map_id },
-      { name: 'mode', weight: 0.5, getFn: (m: MatchRecord) => m.mode },
-    ],
-    threshold: 0.35,
-    ignoreLocation: true,
-    minMatchCharLength: 1,
-  });
-  fuseMatches = matches;
-  return fuseCache;
-}
-
-function matchesForQuery(matches: MatchRecord[], query: string): MatchRecord[] {
-  const q = query.trim();
-  if (!q) return matches;
-  const found = new Set(getFuse(matches).search(q).map(result => result.item));
-  return matches.filter(match => found.has(match));
-}
-
 function columnFiltersFromState(filters: FilterState): ColumnFiltersState {
   const columnFilters: ColumnFiltersState = [];
   for (const key of CATEGORY_KEYS) {
@@ -91,9 +59,10 @@ function columnFiltersFromState(filters: FilterState): ColumnFiltersState {
   return columnFilters;
 }
 
-function tableRows(matches: MatchRecord[], filters: FilterState): MatchRecord[] {
+function tableRows(matches: MatchRecord[], filters: FilterState, context?: SearchContext): MatchRecord[] {
+  const terms = keywords(filters.query);
   const table = createTable<MatchRecord>({
-    data: matchesForQuery(matches, filters.query),
+    data: terms.length ? matches.filter(m => searchMatch(m, terms, context)) : matches,
     columns,
     state: { columnFilters: columnFiltersFromState(filters) },
     onStateChange: () => {},
@@ -104,8 +73,8 @@ function tableRows(matches: MatchRecord[], filters: FilterState): MatchRecord[] 
   return table.getFilteredRowModel().rows.map(row => row.original);
 }
 
-export function applyFilters(matches: MatchRecord[], filters: FilterState): MatchRecord[] {
-  return tableRows(matches, filters);
+export function applyFilters(matches: MatchRecord[], filters: FilterState, context?: SearchContext): MatchRecord[] {
+  return tableRows(matches, filters, context);
 }
 
 function valueCounts(matches: MatchRecord[], key: CategoryKey): Map<string, number> {

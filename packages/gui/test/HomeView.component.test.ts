@@ -3,6 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createTestingPinia } from '@pinia/testing';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import HomeView from '../src/views/HomeView.vue';
+import { useFilterStore } from '../src/stores/filter.ts';
+import { useStorageStore } from '../src/stores/storage.ts';
 import { useAccountStore } from '../src/stores/account.ts';
 import { useUiStore } from '../src/stores/ui.ts';
 import { matchOptionId } from '../src/utils/match-listbox.ts';
@@ -294,4 +296,31 @@ describe('HomeView listbox a11y', () => {
     }
     wrapper.unmount();
   });
+});
+
+test('search follows a visible selection, replaces a hidden one and restricts batches to matching notes', async () => {
+  const first = mkMatch(undefined, { matches_time: 200 });
+  const second = mkMatch(undefined, { matches_time: 100 });
+  second.videos[0]!.video_src = 'highlight.mp4';
+  second.videos.push({ ...second.videos[0]!, video_src: 'other.mp4', video_id: crypto.randomUUID() });
+  const { wrapper, router } = await mountHome([first, second]);
+  const filter = useFilterStore();
+  const storage = useStorageStore();
+  storage.marks = new Map([['highlight.mp4', { note: '精彩回合', favorite: false }]]);
+  await router.push({ name: 'detail', params: { id: first.matches_id } });
+  filter.setFilters({ query: '精彩回合' });
+  await flushPromises();
+  expect(router.currentRoute.value.params.id).toBe(second.matches_id);
+  expect(wrapper.text()).toContain('备注 · 精彩回合');
+  await wrapper.get('.storage-batch').trigger('click');
+  expect([...(storage.request?.paths ?? [])]).toEqual(['highlight.mp4']);
+  storage.request = null;
+  filter.setFilters({ query: 'cypher' });
+  await flushPromises();
+  expect(router.currentRoute.value.params.id).toBe(second.matches_id);
+  filter.setFilters({ query: 'no-match-in-sample' });
+  await flushPromises();
+  expect(router.currentRoute.value.name).toBe('home');
+  filter.setFilters({ query: '' });
+  wrapper.unmount();
 });

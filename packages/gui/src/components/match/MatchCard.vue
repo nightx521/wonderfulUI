@@ -80,12 +80,14 @@
         <span class="match-video-chip">
           <WIcon icon="ph:video" :size="10" />
           × {{ match.videos.length }}
+          <template v-if="stars"><WIcon icon="ph:star-fill" :size="11" class="star-count" /> {{ stars }}</template>
         </span>
       </div>
       <div class="match-footer">
         <span class="match-time">{{ timeText }}</span>
         <span class="match-sep-dot">·</span>
         <span class="match-account">{{ accountLabel }}</span>
+        <span v-if="reason" class="search-hit" :title="reason">命中 {{ reason }}</span>
       </div>
     </div>
   </div>
@@ -97,6 +99,7 @@ import WIcon from '../common/WIcon.vue';
 import RankBadge from './RankBadge.vue';
 import { matchRank, matchMomentBadges } from '../../utils/match-badges.ts';
 import { convertFileSrc } from '../../tauri-adapter.ts';
+import { useStorageStore } from '../../stores/storage.ts';
 import { useAccountStore } from '../../stores/account.ts';
 import { agentCn, mapCn, modeCn, fmtScore } from '../../utils/filters.ts';
 import { matchOptionId } from '../../utils/match-listbox.ts';
@@ -112,6 +115,7 @@ const props = defineProps<{
   /** Keyboard active option — only true while the listbox owns focus. */
   isFocused?: boolean;
   accountLabel: string;
+  reason?: string;
 }>();
 
 defineEmits<{
@@ -121,6 +125,8 @@ defineEmits<{
 }>();
 
 const account = useAccountStore();
+const storage = useStorageStore();
+const stars = computed(() => props.match.videos.filter(v => storage.marks.get(v.video_src)?.favorite).length);
 
 // Real DOM id required by listbox aria-activedescendant.
 const optionId = computed(() => matchOptionId(props.match.matches_id));
@@ -386,4 +392,6 @@ function onModeIconError() { modeIconFailed.value = true; }
   letter-spacing: 0.02em;
   flex-shrink: 0;
 }
+.search-hit { margin-left: 8px; color: var(--warn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.star-count { color: var(--warn); }
 </style>

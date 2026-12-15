@@ -21,12 +21,13 @@ export interface StorageItem {
   bytes: number;
   refs: VideoRef[];
   favorite: boolean;
+  note?: string;
   problem: string | null;
   deletedAt: number;
   expiresAt: number;
 }
 export interface Inventory { items: StorageItem[]; days: number }
-export interface StorageReport { done: number; bytes: number; failures: string[]; cancelled: boolean }
+export interface StorageReport { movedIds?: string[]; done: number; bytes: number; failures: string[]; cancelled: boolean }
 export const DAY = 86_400_000;
 export const matchKey = (owner: string, game: string) => JSON.stringify([owner, game]);
 export const refKey = (v: VideoRef) => matchKey(v.account, v.matchId);

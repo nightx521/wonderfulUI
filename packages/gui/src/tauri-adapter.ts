@@ -280,7 +280,7 @@ function accountPayload() {
 // Browser demonstrations only. No filesystem or native storage is involved.
 let demoDays = 7;
 const demoItems = fullMatches.flatMap(m => m.videos.map(v => ({
-  id: v.video_id, bytes: v.video_size, name: v.video_name, favorite: false, problem: null,
+  id: v.video_id, bytes: v.video_size, name: v.video_name, note: '', favorite: false, problem: null,
   deletedAt: 0, expiresAt: 0, purged: false,
   refs: [{ account: m.openID, matchId: m.matches_id, videoId: v.video_id,
     path: v.video_src, kind: v.video_type, durationMs: v.video_duration, map: m.map.map_name, time: m.matches_time }],
@@ -368,6 +368,15 @@ async function mockInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     case 'storage_days':
       if (args?.days === 7 || args?.days === 30) demoDays = args.days;
       return demoDays as T;
+    case 'storage_note': {
+      const item = demoItems.find(i => i.id === args?.id && !i.purged);
+      if (!item) throw new Error('视频不存在');
+      item.note = String(args?.note ?? '');
+      return undefined as T;
+    }
+    case 'storage_marks':
+      return Object.fromEntries(demoItems.filter(i => !i.deletedAt && (i.favorite || i.note))
+        .map(i => [i.refs[0]!.path, { favorite: i.favorite, note: i.note }])) as T;
     case 'storage_inventory':
       return deepClone({ items: demoItems.filter(i => !i.purged), days: demoDays }) as T;
     case 'storage_cancel': return undefined as T;
@@ -376,17 +385,24 @@ async function mockInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
       return '' as T;
     case 'storage_apply': {
       const items = demoItems.filter(i => Array.isArray(args?.ids) && args.ids.includes(i.id));
+      const movedIds: string[] = [];
       for (const item of items) {
         if (args?.action === 'favorite') item.favorite = true;
         if (args?.action === 'unfavorite') item.favorite = false;
-        if (args?.action === 'trash' && !item.favorite) {
+        if (args?.action === 'trash' && (!item.favorite ||
+          (Array.isArray(args.confirmedFavorites) && args.confirmedFavorites.includes(item.id)))) {
+          movedIds.push(item.id);
           item.deletedAt = Date.now();
           item.expiresAt = item.deletedAt + demoDays * 86400000;
         }
         if (args?.action === 'restore') item.deletedAt = item.expiresAt = 0;
-        if (args?.action === 'purge' && item.deletedAt) item.purged = true;
+        if (args?.action === 'purge' && item.deletedAt) {
+          item.purged = true;
+          item.note = '';
+          item.favorite = false;
+        }
       }
-      return { done: items.length, bytes: items.reduce((n, i) => n + i.bytes, 0), failures: [], cancelled: false } as T;
+      return { movedIds, done: args?.action === 'trash' ? movedIds.length : items.length, bytes: items.reduce((n, i) => n + i.bytes, 0), failures: [], cancelled: false } as T;
     }
     case 'select_import_directory':
     case 'preview_history_import':

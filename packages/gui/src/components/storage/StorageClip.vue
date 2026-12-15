@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import StarButton from './StarButton.vue';
 import WIcon from '../common/WIcon.vue';
 import { convertFileSrc } from '../../tauri-adapter.ts';
 import { fmtBytes } from '../../utils/library-stats.ts';
@@ -15,19 +16,18 @@ const props = defineProps<{
   saving: boolean;
   now: number;
 }>();
-const emit = defineEmits<{ select: []; star: []; preview: []; restore: [] }>();
+const emit = defineEmits<{ select: []; star: []; preview: []; restore: []; edit: []; menu: [e: MouseEvent] }>();
 const item = computed(() => props.row.item);
 const facts = computed(() => props.row.facts[0]!);
 const broken = ref('');
 const dateTime = (n: number) => new Date(n).toLocaleString('zh-CN', { hour12: false });
 const description = computed(() => [facts.value.kind, props.account, props.date, durationText(facts.value.duration)].join(' · '));
-const starLabel = computed(() => item.value.favorite ? '取消收藏' : '收藏');
 </script>
 
 <template>
-  <div class="clip" :class="{ checked }" @dblclick="!item.problem && emit('preview')">
+  <div class="clip" :class="{ checked }" @contextmenu.prevent="emit('menu', $event)" @dblclick="!item.problem && emit('preview')">
     <input type="checkbox" :checked="checked" :disabled="!selectable"
-      :aria-label="'选择 ' + description" :title="!selectable && item.favorite ? '收藏视频受保护' : undefined"
+      :aria-label="'选择 ' + description" :title="!item.deletedAt && item.favorite ? '收藏视频需手动选择' : undefined"
       @change="emit('select')" @dblclick.stop>
     <div class="cover">
       <img v-if="row.poster && row.poster !== broken" :src="convertFileSrc(row.poster)" loading="lazy"
@@ -38,10 +38,14 @@ const starLabel = computed(() => item.value.favorite ? '取消收藏' : '收藏'
     <div class="summary" :title="item.name">
       <div class="title">
         <strong>{{ facts.kind }}</strong>
+        <WIcon v-if="item.deletedAt && item.favorite" class="gold" icon="ph:star-fill" :size="13" title="原为收藏" />
         <span v-if="!single && facts.achievement !== 'other'" class="gold">{{ facts.achievement.toUpperCase() }}</span>
         <span v-if="item.refs.length > 1" class="gold">共用 × {{ item.refs.length }}</span>
       </div>
       <span v-if="!single">{{ facts.hero }} · {{ facts.map }}</span>
+      <button v-if="item.note" class="note" :title="item.note" @dblclick.stop @click="emit('edit')">
+        <WIcon icon="ph:file-text" :size="12" /><span>{{ item.note }}</span>
+      </button>
     </div>
     <div v-if="!single" class="context">
       <span>{{ account }}</span>
@@ -56,14 +60,14 @@ const starLabel = computed(() => item.value.favorite ? '取消收藏' : '收藏'
     <span class="size">{{ item.bytes ? fmtBytes(item.bytes) : '—' }}</span>
     <span v-if="item.problem" class="problem" :title="item.problem">{{ item.problem }}</span>
     <div v-else class="actions" @dblclick.stop>
+      <button type="button" :title="item.note ? '编辑备注' : '添加备注'" :aria-label="item.note ? '编辑备注' : '添加备注'" @click="emit('edit')">
+        <WIcon icon="ph:pencil-simple" :size="16" />
+      </button>
       <button type="button" aria-label="预览" title="预览 · 也可双击视频行" @click="emit('preview')">
         <WIcon icon="ph:play" :size="18" />
       </button>
       <button v-if="item.deletedAt" type="button" @click="emit('restore')">还原</button>
-      <button v-else type="button" :aria-label="starLabel" :title="starLabel"
-        :aria-pressed="item.favorite" :disabled="saving" @click="emit('star')">
-        <WIcon :icon="item.favorite ? 'ph:star-fill' : 'ph:star'" :size="18" />
-      </button>
+      <StarButton v-else :active="item.favorite" :disabled="saving" @click="emit('star')" />
     </div>
   </div>
 </template>
@@ -94,7 +98,10 @@ strong { font-size: 14px; font-weight: var(--w-semibold); color: var(--ink); }
 .loss { color: var(--loss); }
 .size, time { font: 12px var(--font-mono); }
 .size { width: 80px; text-align: right; color: var(--ink); }
-.actions, .problem { width: 84px; }
+.note { display: flex; gap: 5px; min-width: 0; height: auto; justify-self: start; max-width: 100%; text-align: left; color: var(--warn); }
+.note span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary { grid-template-columns: minmax(0, 1fr); }
+.actions, .problem { width: 114px; flex-shrink: 0; }
 .actions { display: flex; justify-content: flex-end; gap: 6px; }
 button { display: grid; place-items: center; height: 34px; min-width: 34px; border-radius: 5px; color: var(--ink-2); cursor: pointer; font-size: 12px; }
 button:hover { background: var(--surface-3); color: var(--ink); }
