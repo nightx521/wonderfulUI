@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import {
   DAY, dateInput, durationText, emptyFilter, expiryText, facetOptions, filterItems,
-  inScope, matchKey, parseRange, sortItems, storageRows, totalSize, type StorageItem,
+  inScope, matchKey, parseRange, recommendedDuplicateSelection, reconcileDuplicateReport,
+  sortItems, storageRows, totalSize, unprotectedDuplicateGroups,
+  type DuplicateGroup, type DuplicateScanReport, type StorageItem,
 } from '../src/utils/storage.ts';
 
 const now = 1000 * DAY;
@@ -81,4 +83,48 @@ test('sorting does not mutate inventory and bin deadlines use independent fields
   expect(expiryText(now + 7 * DAY, now)).toBe('剩 7 天');
   expect(expiryText(now + 1, now)).toBe('剩 1 小时');
   expect(expiryText(now, now)).toContain('已到期');
+});
+
+test('duplicate helpers keep one copy, protect favorites, warn on full selection and reconcile moves', () => {
+  const keep: StorageItem = { ...base, id: 'keep', favorite: false };
+  const copy1: StorageItem = { ...base, id: 'copy1', favorite: false };
+  const copyFav: StorageItem = { ...base, id: 'copyFav', favorite: true };
+  const broken: StorageItem = { ...base, id: 'broken', problem: '文件被占用' };
+  const group: DuplicateGroup = {
+    hash: 'h1',
+    bytes: base.bytes,
+    reclaimableBytes: base.bytes * 3,
+    items: [keep, copy1, copyFav, broken],
+  };
+
+  // 默认勾选跳过首位保留项、跳过收藏与异常项
+  const suggested = recommendedDuplicateSelection([group]);
+  expect([...suggested]).toEqual(['copy1']);
+  expect(unprotectedDuplicateGroups([group], suggested)).toBe(0);
+
+  // 全部可用项均勾选时触发未保留副本告警
+  const allEligible = new Set(['keep', 'copy1', 'copyFav']);
+  expect(unprotectedDuplicateGroups([group], allEligible)).toBe(1);
+
+  // 移走 copy1 和 copyFav 后，剩余 keep 和 broken（仍在活跃清单中），若再删去 broken 则整组淘汰
+  const report: DuplicateScanReport = {
+    groups: [group],
+    scannedFiles: 4,
+    hashedFiles: 4,
+    skippedFiles: 0,
+    duplicateFiles: 3,
+    reclaimableBytes: base.bytes * 3,
+    cancelled: false,
+  };
+  const afterPartial = reconcileDuplicateReport(report, [keep, { ...copy1, deletedAt: now }, { ...copyFav, note: '保留' }]);
+  expect(afterPartial.groups).toHaveLength(1);
+  expect(afterPartial.groups[0]!.items.map(i => i.id)).toEqual(['keep', 'copyFav']);
+  expect(afterPartial.groups[0]!.items[1]!.note).toBe('保留');
+  expect(afterPartial.duplicateFiles).toBe(1);
+  expect(afterPartial.reclaimableBytes).toBe(base.bytes);
+
+  const afterCleaned = reconcileDuplicateReport(report, [keep]);
+  expect(afterCleaned.groups).toHaveLength(0);
+  expect(afterCleaned.duplicateFiles).toBe(0);
+  expect(afterCleaned.reclaimableBytes).toBe(0);
 });

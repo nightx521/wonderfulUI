@@ -11,15 +11,17 @@ import { fmtBytes } from '../../utils/library-stats.ts';
 import { agentCn, mapCn, modeCn } from '../../utils/filters.ts';
 import WIcon from '../common/WIcon.vue';
 import StorageFilters from './StorageFilters.vue';
+import StorageDuplicates from './StorageDuplicates.vue';
 import StarButton from './StarButton.vue';
 import { useFilterStore } from '../../stores/filter.ts';
 import { keywords, searchMatch, searchDetached } from '../../utils/video-search.ts';
 import { placeMenuNearCursor } from '../../utils/context-menu.ts';
 import StorageClip from './StorageClip.vue';
 import {
-  cleared, emptyFilter, filterItems, inScope, recordKey, refKey, sortItems, storageRows, totalSize,
-  type Inventory, type Order, type StorageAction, type StorageItem, type StorageReport,
-  type StorageTab, type VideoRef,
+  cleared, emptyFilter, filterItems, inScope, recommendedDuplicateSelection, reconcileDuplicateReport,
+  recordKey, refKey, sortItems, storageRows, totalSize, unprotectedDuplicateGroups,
+  type DupProgress, type DuplicateScanReport, type Inventory, type Order, type StorageAction,
+  type StorageItem, type StorageReport, type StorageTab, type VideoRef,
 } from '../../utils/storage.ts';
 
 const storage = useStorageStore();
@@ -36,7 +38,7 @@ const dialog = ref<HTMLElement | null>(null);
 const { onDialogTab } = useDialogFocus(dialog, () => !!storage.request, 'storage');
 const snapshot = shallowRef<Inventory>({ items: [], days: 7 });
 const now = ref(Date.now());
-const tabs = { library: '全部视频', favorites: '我的收藏', bin: '回收站' };
+const tabs: Record<StorageTab, string> = { library: '全部视频', favorites: '我的收藏', duplicates: '重复检测', bin: '回收站' };
 const verbs = { trash: '移入回收站', restore: '还原', purge: '彻底删除', favorite: '收藏', unfavorite: '取消收藏' };
 const tab = ref(request.tab);
 const filters = ref(emptyFilter());
@@ -51,12 +53,17 @@ const loading = ref(false);
 const error = ref('');
 const feedback = ref('');
 const failures = ref<string[]>([]);
-const pending = shallowRef<{ action: StorageAction; items: StorageItem[]; emptyAll: boolean } | null>(null);
+const pending = shallowRef<{ action: StorageAction; items: StorageItem[]; emptyAll: boolean; unprotectedGroups?: number } | null>(null);
 const pendingStars = computed(() => pending.value?.items.filter(i => i.favorite) ?? []);
+const dupReport = shallowRef<DuplicateScanReport | null>(null);
+const dupScanning = ref(false);
+const dupProgress = shallowRef<DupProgress | null>(null);
+const dupSelected = ref(new Set<string>());
 const preview = ref('');
 const media = ref<HTMLVideoElement | null>(null);
 const playingId = ref('');
-const playing = computed(() => snapshot.value.items.find(i => i.id === playingId.value));
+const playing = computed(() => snapshot.value.items.find(i => i.id === playingId.value)
+  ?? dupItems.value.find(i => i.id === playingId.value));
 const playlist = shallowRef<string[]>([]);
 const position = computed(() => playlist.value.indexOf(playingId.value));
 const selected = ref(new Set<string>());
@@ -65,9 +72,15 @@ const page = ref(1);
 const pageSize = 60;
 const list = ref<HTMLElement | null>(null);
 const bin = computed(() => tab.value === 'bin');
+const isDuplicates = computed(() => tab.value === 'duplicates');
 const inBin = computed(() => snapshot.value.items.filter(v => v.deletedAt));
 const available = computed(() => snapshot.value.items.filter(v => !v.deletedAt));
 const favorites = computed(() => available.value.filter(v => v.favorite));
+const dupItems = computed(() => dupReport.value?.groups.flatMap(g => g.items) ?? []);
+const selectedDupItems = computed(() => dupItems.value.filter(i => !i.problem && dupSelected.value.has(i.id)));
+const unprotectedGroups = computed(() => dupReport.value
+  ? unprotectedDuplicateGroups(dupReport.value.groups, dupSelected.value) : 0);
+const dupProtectedStars = computed(() => dupItems.value.filter(i => i.favorite && !dupSelected.value.has(i.id)).length);
 const library = computed(() => new Map(account.matches.map(m => [recordKey(m), m])));
 const currentMatch = computed(() => request.wholeMatch && scope.value && request.scope?.[0]
   ? library.value.get(request.scope[0]) : null);
@@ -100,7 +113,12 @@ const unstarred = computed(() => selectedItems.value.filter(i => !i.favorite));
 const selectedItems = computed(() => candidates.value.filter(v => selected.value.has(v.id)));
 const visibleSize = computed(() => totalSize(filtered.value.map(r => r.item)));
 const blocked = computed(() => inBin.value.filter(i => i.problem).length);
-const count = computed(() => ({ library: available.value.length, favorites: favorites.value.length, bin: inBin.value.length }));
+const count = computed<Record<StorageTab, number | null>>(() => ({
+  library: available.value.length,
+  favorites: favorites.value.length,
+  duplicates: dupReport.value ? dupReport.value.duplicateFiles : null,
+  bin: inBin.value.length,
+}));
 const sum = computed(() => totalSize(available.value) + totalSize(inBin.value));
 const accountName = (r: VideoRef) => account.accountLabels.get(r.account) || '历史账户';
 const date = (ms: number) => ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '日期未知';
@@ -140,9 +158,47 @@ function select(item: StorageItem) {
   if (selected.value.has(item.id)) selected.value.delete(item.id);
   else selected.value.add(item.id);
 }
+function selectDup(item: StorageItem) {
+  if (!selectable(item)) return;
+  const next = new Set(dupSelected.value);
+  if (next.has(item.id)) next.delete(item.id);
+  else next.add(item.id);
+  dupSelected.value = next;
+}
+function syncDuplicates() {
+  if (!dupReport.value) return;
+  const next = reconcileDuplicateReport(dupReport.value, snapshot.value.items);
+  dupReport.value = next;
+  const valid = new Set(next.groups.flatMap(g => g.items.map(i => i.id)));
+  dupSelected.value = new Set([...dupSelected.value].filter(id => valid.has(id)));
+}
+async function scanDuplicates() {
+  if (dupScanning.value || busy.value || loading.value || saving.value) return;
+  dupScanning.value = true;
+  dupProgress.value = null;
+  error.value = '';
+  try {
+    const report = await invoke<DuplicateScanReport>('storage_scan_duplicates');
+    if (disposed) return;
+    dupReport.value = report;
+    dupSelected.value = recommendedDuplicateSelection(report.groups);
+  } catch {
+    if (!disposed) error.value = '重复视频检测失败，请检查磁盘后重试。';
+  } finally {
+    dupScanning.value = false;
+  }
+}
+function cancelDuplicateScan() {
+  void invoke('storage_cancel_duplicates').catch(() => {});
+}
+function applySuggestedDuplicates() {
+  if (!dupReport.value) return;
+  dupSelected.value = recommendedDuplicateSelection(dupReport.value.groups);
+}
 function updateStars(ids: Set<string>, value: boolean) {
   snapshot.value = { ...snapshot.value, items: snapshot.value.items.map(i =>
     ids.has(i.id) ? { ...i, favorite: value } : i) };
+  syncDuplicates();
 }
 async function setStars(items: StorageItem[], value: boolean) {
   if (saving.value || loading.value || !items.length) return;
@@ -155,6 +211,9 @@ async function setStars(items: StorageItem[], value: boolean) {
   error.value = '';
   updateStars(ids, value);
   for (const id of ids) selected.value.delete(id);
+  if (value && dupSelected.value.size) {
+    dupSelected.value = new Set([...dupSelected.value].filter(id => !ids.has(id)));
+  }
   try {
     const action = value ? 'favorite' : 'unfavorite';
     const report = await invoke<StorageReport>('storage_apply', { action, ids: [...ids] });
@@ -164,6 +223,7 @@ async function setStars(items: StorageItem[], value: boolean) {
     updateStars(ids, !value);
     // A batch can partially succeed. Reconcile it without discarding unrelated choices.
     try { snapshot.value = await invoke<Inventory>('storage_inventory'); } catch { /* Keep last known state. */ }
+    syncDuplicates();
     storage.updateMarks(snapshot.value.items, true);
     if (selected.value === selection) {
       for (const v of candidates.value) if (previous.has(v.id) && ids.has(v.id) && (tab.value !== 'library' || !v.favorite)) selected.value.add(v.id);
@@ -176,13 +236,18 @@ async function setStars(items: StorageItem[], value: boolean) {
 }
 function focusDialog() { void nextTick(() => dialog.value?.focus()); }
 let savedOffset = 0;
-function review(action: StorageAction, items: StorageItem[]) {
-  if (saving.value || busy.value || (loading.value && !request.path)) return;
+function review(action: StorageAction, items: StorageItem[], unprotected = 0) {
+  if (saving.value || busy.value || dupScanning.value || (loading.value && !request.path)) return;
   savedOffset = list.value?.scrollTop ?? 0;
   confirmStars.value = false;
   const targets = items.filter(i => !i.problem);
   if (!targets.length) { error.value = '没有可操作的视频，请检查文件状态。'; return; }
-  pending.value = { action, items: targets, emptyAll: action === 'purge' && items === inBin.value };
+  pending.value = {
+    action,
+    items: targets,
+    emptyAll: action === 'purge' && items === inBin.value,
+    unprotectedGroups: unprotected > 0 ? unprotected : undefined,
+  };
   error.value = '';
   focusDialog();
 }
@@ -193,6 +258,7 @@ async function refresh(initial = false) {
   try {
     snapshot.value = await invoke<Inventory>('storage_inventory');
     storage.updateMarks(snapshot.value.items, true);
+    syncDuplicates();
     now.value = Date.now();
     resetSelection();
     if (initial && request.wholeMatch) toggleAll();
@@ -275,6 +341,7 @@ function edit(item: StorageItem) {
   storage.editing = { item, onSaved(note) {
     snapshot.value = { ...snapshot.value, items: snapshot.value.items.map(v =>
       v.id === item.id ? { ...v, note } : v) };
+    syncDuplicates();
     if (!visible.value.some(row => row.item.id === item.id)) selected.value.delete(item.id);
   } };
 }
@@ -289,14 +356,16 @@ function dismissMenu(e: Event) {
 
 function step(delta: number) {
   const id = playlist.value[position.value + delta];
-  const next = id && snapshot.value.items.find(v => v.id === id);
+  const next = id && (snapshot.value.items.find(v => v.id === id) ?? dupItems.value.find(v => v.id === id));
   if (next) void play(next);
 }
 async function play(item: StorageItem) {
   if (loading.value || item.problem || saving.value || busy.value) return;
   if (!preview.value) {
     savedOffset = list.value?.scrollTop ?? 0;
-    playlist.value = visible.value.filter(r => !r.item.problem).map(r => r.item.id);
+    playlist.value = isDuplicates.value
+      ? dupItems.value.filter(i => !i.problem).map(i => i.id)
+      : visible.value.filter(r => !r.item.problem).map(r => r.item.id);
   }
   media.value?.pause();
   loading.value = true;
@@ -317,7 +386,10 @@ function close() {
     preview.value = '';
     void invoke('storage_preview', { id: null }).catch(() => {});
   } else if (pending.value && !request.path) pending.value = null;
-  else storage.request = null;
+  else {
+    if (dupScanning.value) cancelDuplicateScan();
+    storage.request = null;
+  }
   void nextTick(() => { if (list.value) list.value.scrollTop = savedOffset; });
   focusDialog();
 }
@@ -358,6 +430,7 @@ onMounted(async () => {
   void refresh(true);
   for (const unsubscribe of await Promise.all([
     listen<number>('wui://storage-progress', e => { progress.value = e.payload; }),
+    listen<DupProgress>('wui://storage-dup-progress', e => { dupProgress.value = e.payload; }),
     listen<number>('wui://storage-expired', () => {
       if (bin.value && !busy.value && !loading.value && !pending.value && !preview.value && !storage.editing) void refresh();
     }),
@@ -367,6 +440,7 @@ onMounted(async () => {
 });
 onUnmounted(() => {
   disposed = true;
+  if (dupScanning.value) cancelDuplicateScan();
   if (preview.value) void invoke('storage_preview', { id: null }).catch(() => {});
   window.clearInterval(timer);
   window.removeEventListener('keydown', escape, true);
@@ -387,7 +461,7 @@ onUnmounted(() => {
             :title="maximized ? '还原窗口' : '最大化'" @click="maximized = !maximized">
             <WIcon :icon="maximized ? 'ph:arrows-in' : 'ph:arrows-out'" :size="17" />
           </button>
-          <button type="button" class="icon close" :class="{ push: pending }" :disabled="busy || loading || saving" aria-label="关闭" @click="close"><WIcon icon="ph:x" :size="17" /></button>
+          <button type="button" class="icon close storage-manager-close" :class="{ push: pending }" :disabled="busy || loading || saving" aria-label="关闭" @click="close"><WIcon icon="ph:x" :size="17" /></button>
         </header>
         <template v-if="preview">
           <video ref="media" :key="playingId" :src="preview" controls autoplay controlslist="nodownload" @error="error = '浏览器无法解码此视频。'" />
@@ -406,6 +480,9 @@ onUnmounted(() => {
             <strong>{{ pending.items.length }} 个视频 · {{ fmtBytes(totalSize(pending.items)) }}</strong>
             <p v-if="pendingStars.length && pending.action !== 'restore'" class="warn" role="alert">
               包含 {{ pendingStars.length }} 个收藏视频。{{ pending.action === 'trash' ? '还原会恢复收藏和备注，到期后将一并删除。' : '收藏和备注也将永久删除。' }}
+            </p>
+            <p v-if="pending.unprotectedGroups" class="warn" role="alert">
+              其中有 {{ pending.unprotectedGroups }} 组重复视频未保留任何副本，确认后该组所有相同视频都会移入回收站。
             </p>
             <p v-if="pending.emptyAll" class="warn">将清空所有账户的回收站，包括被筛选隐藏的视频。</p>
             <p v-if="pending.action === 'trash'">
@@ -447,8 +524,10 @@ onUnmounted(() => {
           <template v-else>
             <nav aria-label="视频管理">
               <button v-for="(title, key) in tabs" :key="key" :aria-pressed="tab === key"
-                :disabled="loading || saving" @click="changeTab(key)">{{ title }} <small>{{ count[key] }}</small></button>
-              <button class="push" :disabled="loading || saving" @click="refresh()"><WIcon icon="ph:arrows-clockwise" :size="14" /> 刷新</button>
+                :disabled="loading || saving || dupScanning" @click="changeTab(key)">
+                {{ title }} <small v-if="count[key] !== null">{{ count[key] }}</small>
+              </button>
+              <button class="push" :disabled="loading || saving || dupScanning" @click="refresh()"><WIcon icon="ph:arrows-clockwise" :size="14" /> 刷新</button>
             </nav>
             <div class="capacity">
               <div class="meter" aria-hidden="true"><b :style="{ width: sum ? (totalSize(available) / sum * 100) + '%' : '0%' }" /><i v-if="inBin.length" /></div>
@@ -460,6 +539,49 @@ onUnmounted(() => {
               {{ scope.size }} 局 · {{ request.kinds?.join('、') || '来自对局筛选' }} <WIcon icon="ph:x" :size="12" />
             </button>
           </template>
+          <template v-if="isDuplicates">
+            <div v-if="feedback || failures.length || storage.undoBatch" role="status" class="result">
+              {{ storage.undoBatch?.message || feedback }}
+              <button v-if="storage.undoBatch" class="undo" :disabled="loading || saving || dupScanning" @click="undo">撤销</button>
+              <details v-if="failures.length"><summary>未完成 {{ failures.length }} 项，查看原因</summary>
+                <div v-for="(failure, i) in failures" :key="i">{{ failure }}</div>
+              </details>
+            </div>
+            <StorageDuplicates
+              :report="dupReport"
+              :scanning="dupScanning"
+              :progress="dupProgress"
+              :selected="dupSelected"
+              :saving="saving"
+              :loading="loading"
+              :matches="library"
+              :account-name="accountName"
+              :date="date"
+              @scan="scanDuplicates"
+              @cancel="cancelDuplicateScan"
+              @select="selectDup"
+              @apply-suggested="applySuggestedDuplicates"
+              @clear-selection="dupSelected = new Set()"
+              @star="item => setStars([item], !item.favorite)"
+              @edit="edit"
+              @preview="play"
+              @menu="openMenu"
+            />
+            <footer v-if="dupReport && dupReport.groups.length && !dupScanning">
+              <span>已选 {{ selectedDupItems.length }} 个副本 · 预计可省 {{ fmtBytes(totalSize(selectedDupItems)) }}</span>
+              <span v-if="unprotectedGroups" class="warn" role="alert">
+                <WIcon icon="ph:warning" :size="13" /> 有 {{ unprotectedGroups }} 组未保留副本
+              </span>
+              <span v-else-if="dupProtectedStars" class="warn">
+                <WIcon icon="ph:star-fill" :size="13" /> 已保护 {{ dupProtectedStars }} 个收藏
+              </span>
+              <button class="primary push" :disabled="!selectedDupItems.length || loading || saving"
+                @click="review('trash', selectedDupItems, unprotectedGroups)">
+                移入回收站{{ selectedDupItems.length ? ' · ' + selectedDupItems.length : '' }}
+              </button>
+            </footer>
+          </template>
+          <template v-else>
           <StorageFilters ref="filterBar" v-model:filters="filters" v-model:order="order"
             :rows="rows" :accounts="account.accountLabels" :bin="bin" :single="!!currentMatch" />
           <div class="toolbar">
@@ -509,6 +631,7 @@ onUnmounted(() => {
               <button class="primary" :disabled="!selectedItems.length || loading || saving" @click="review('trash', selectedItems)">移入回收站{{ selectedItems.length ? ' · ' + selectedItems.length : '' }}</button>
             </template>
           </footer>
+          </template>
         </template>
         <div v-if="menu" class="clip-menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
           @click="menu = null" @contextmenu.prevent>

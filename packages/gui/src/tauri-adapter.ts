@@ -368,6 +368,20 @@ async function mockInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     case 'storage_days':
       if (args?.days === 7 || args?.days === 30) demoDays = args.days;
       return demoDays as T;
+    case 'storage_item_by_path': {
+      const path = String(args?.path ?? '');
+      const item = demoItems.find(i => !i.purged && !i.deletedAt && i.refs.some(r => r.path === path));
+      if (!item) throw new Error('文件已变化，请刷新后重试');
+      return deepClone(item) as T;
+    }
+    case 'storage_toggle_favorite': {
+      const path = String(args?.path ?? '');
+      const item = demoItems.find(i => !i.purged && !i.deletedAt && i.refs.some(r => r.path === path));
+      if (!item) throw new Error('文件已变化，请刷新后重试');
+      if (item.problem) throw new Error(item.problem);
+      item.favorite = Boolean(args?.favorite);
+      return deepClone(item) as T;
+    }
     case 'storage_note': {
       const item = demoItems.find(i => i.id === args?.id && !i.purged);
       if (!item) throw new Error('视频不存在');
@@ -380,6 +394,28 @@ async function mockInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     case 'storage_inventory':
       return deepClone({ items: demoItems.filter(i => !i.purged), days: demoDays }) as T;
     case 'storage_cancel': return undefined as T;
+    case 'storage_cancel_duplicates': return undefined as T;
+    case 'storage_scan_duplicates': {
+      const active = demoItems.filter(i => !i.purged && !i.deletedAt && !i.problem);
+      const pair = active.slice(0, 2);
+      const groups = pair.length === 2
+        ? [{
+            hash: 'demo-duplicate-sha256',
+            bytes: pair[0]!.bytes,
+            reclaimableBytes: pair[0]!.bytes,
+            items: [...pair].sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(!!b.note) - Number(!!a.note)),
+          }]
+        : [];
+      return deepClone({
+        groups,
+        scannedFiles: active.length,
+        hashedFiles: pair.length,
+        skippedFiles: 0,
+        duplicateFiles: groups.reduce((n, g) => n + g.items.length - 1, 0),
+        reclaimableBytes: groups.reduce((n, g) => n + g.reclaimableBytes, 0),
+        cancelled: false,
+      }) as T;
+    }
     case 'storage_preview':
       if (args?.id) throw new Error('预览需要桌面版');
       return '' as T;

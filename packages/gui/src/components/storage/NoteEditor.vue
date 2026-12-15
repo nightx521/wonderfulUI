@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { useStorageStore } from '../../stores/storage.ts';
 import { invoke } from '../../tauri-adapter.ts';
 import { useDialogFocus } from '../../utils/dialog-focus.ts';
@@ -13,7 +13,19 @@ const saving = ref(false);
 const error = ref('');
 const dialog = ref<HTMLElement | null>(null);
 const { onDialogTab } = useDialogFocus(dialog, () => !!storage.editing, 'note');
-onMounted(() => { void nextTick(() => dialog.value?.querySelector('textarea')?.focus()); });
+function onKeydown(event: KeyboardEvent) {
+  if (!ownsTopModalLayer('note') || event.isComposing || event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  close();
+}
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown, true);
+  void nextTick(() => dialog.value?.querySelector('textarea')?.focus());
+});
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown, true);
+});
 
 function close() {
   if (!saving.value && ownsTopModalLayer('note')) storage.editing = null;
@@ -22,8 +34,9 @@ async function save() {
   if (saving.value || count.value > 500) return;
   saving.value = true;
   const note = text.value.trim();
+  const path = item.deletedAt ? null : (item.refs[0]?.path || null);
   try {
-    await invoke('storage_note', { id: item.id, note });
+    await invoke('storage_note', { id: item.id, note, ...(path ? { path } : {}) });
     if (!item.deletedAt) storage.updateMarks([{ ...item, note }]);
     onSaved?.(note);
     storage.editing = null;
@@ -34,7 +47,7 @@ async function save() {
 
 <template>
   <Teleport to="body">
-    <div class="video-note-backdrop" @mousedown.self="close" @keydown.esc.stop.prevent="close">
+    <div class="video-note-backdrop" @mousedown.self="close">
       <form ref="dialog" role="dialog" aria-modal="true" aria-labelledby="note-title" tabindex="-1"
         @keydown.tab="onDialogTab" @submit.prevent="save">
         <h2 id="note-title">{{ item.note ? '编辑备注' : '添加备注' }} · {{ item.refs[0]?.kind }}</h2>
@@ -45,7 +58,7 @@ async function save() {
         <p v-if="error" class="danger" role="alert">{{ error }}</p>
         <footer>
           <button type="button" :disabled="saving || !text" @click="text = ''">清空</button>
-          <button type="button" :disabled="saving" @click="close">取消</button>
+          <button type="button" class="video-note-close" :disabled="saving" @click="close">取消</button>
           <button class="primary" :disabled="saving || count > 500">{{ !text.trim() && item.note ? '删除备注' : '保存' }}</button>
         </footer>
       </form>

@@ -15,11 +15,11 @@ type Field = [string, string | undefined];
 
 export const keywords = (query: string) => query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
-function fieldHit(fields: Field[], term: string): string {
+function fieldHit(fields: Field[], term: string, videoScope = false): string {
   for (const [label, text] of fields) {
     if (typeof text !== 'string' || !text) continue;
     const value = text.toLowerCase();
-    if (term.startsWith('#')) {
+    if (!videoScope && term.startsWith('#')) {
       if (label !== '标签' || value !== term) continue;
     } else if (label === '对局编号') {
       if (!value.startsWith(term)) continue;
@@ -59,15 +59,17 @@ export function searchMatch(m: MatchRecord, terms: string[], ctx?: SearchContext
     path: v.video_src, name: v.video_name, kind: v.video_type, note: ctx?.marks.get(v.video_src)?.note,
   }));
   const paths = new Set<string>();
+  let matched = false;
   let reason = '';
   for (const v of videos) {
     const values: Field[] = [['备注', v.note], ['视频类型', v.kind], ['视频名称', v.name]];
-    const found = rest.map(t => fieldHit(values, t));
+    const found = rest.map(t => fieldHit(values, t, true));
     if (!found.every(Boolean)) continue;
-    paths.add(v.path);
+    matched = true;
+    if (v.path) paths.add(v.path);
     reason ||= found.join(' · ');
   }
-  return paths.size ? { reason, paths } : null;
+  return matched ? { reason, paths } : null;
 }
 
 export function searchDetached(terms: string[], fields: string[]) {

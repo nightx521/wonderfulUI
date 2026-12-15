@@ -308,28 +308,149 @@ test('note editor validates length, keeps drafts on failure, and shares saved te
   await click('保存');
   expect(document.body.textContent).toContain('未保存');
   await click('保存');
-  expect(invoke).toHaveBeenCalledWith('storage_note', { id: 'favorite', note: '我的一局' });
+  expect(invoke).toHaveBeenCalledWith('storage_note', { id: 'favorite', note: '我的一局', path: 'favorite.mp4' });
   expect(storage.marks.get('favorite.mp4')?.note).toBe('我的一局');
   expect(storage.editing).toBeNull();
   editor.unmount();
   wrapper.unmount();
 });
 
-test('home star feedback is immediate, rolls back on failure and notes use registered ids', async () => {
+test('note editor closes on global Escape even when focus leaves the dialog', async () => {
+  const wrapper = await setup();
+  await press('button[aria-label="添加备注"]');
+  const storage = useStorageStore();
+  const editor = mount(NoteEditor, { attachTo: document.body });
+  await flushPromises();
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await nextTick();
+  expect(storage.editing).toBeNull();
+  expect(storage.request).toBeTruthy();
+  editor.unmount();
+  wrapper.unmount();
+});
+
+test('home star feedback is immediate, rolls back on failure and notes use single-path commands', async () => {
   const wrapper = await setup();
   const storage = useStorageStore();
-  vi.mocked(invoke).mockResolvedValueOnce({ items: files, days: 7 }).mockRejectedValueOnce(new Error('test'));
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === 'storage_toggle_favorite') {
+      if (args?.path === 'clip.mp4' && args?.favorite === true) {
+        return { ...item('clip'), favorite: true };
+      }
+      throw '文件被占用';
+    }
+    if (cmd === 'storage_item_by_path') {
+      if (args?.path === 'clip.mp4') return item('clip');
+      throw '文件已变化，请刷新后重试';
+    }
+    return { items: files, days: 30 };
+  });
+  vi.mocked(invoke).mockRejectedValueOnce('录像仍在生成');
   const failure = storage.homeAction('clip.mp4', 'star');
   expect(storage.pendingStar?.active).toBe(true);
   await failure;
   expect(storage.pendingStar).toBeNull();
   expect(storage.marks.get('clip.mp4')).toBeUndefined();
+
   await storage.homeAction('clip.mp4', 'star');
+  expect(invoke).toHaveBeenCalledWith('storage_toggle_favorite', { path: 'clip.mp4', favorite: true });
   expect(storage.marks.get('clip.mp4')?.favorite).toBe(true);
+
   await storage.homeAction('clip.mp4', 'note');
+  expect(invoke).toHaveBeenCalledWith('storage_item_by_path', { path: 'clip.mp4' });
   expect(storage.editing?.item.id).toBe('clip');
   storage.editing = null;
+
   await storage.homeAction('unknown.mp4', 'note');
   expect(storage.editing).toBeNull();
+  wrapper.unmount();
+});
+
+test('duplicate tab scans exact copies, keeps one copy, warns on full selection and moves via bin confirmation', async () => {
+  const dupKeep = item('dup-keep', true);
+  const dupCopy = item('dup-copy', false);
+  const dupFavCopy = item('dup-fav-copy', true);
+  const all = [dupKeep, dupCopy, dupFavCopy];
+  const wrapper = await setup(false, all);
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === 'storage_scan_duplicates') {
+      return {
+        groups: [{ hash: 'sha-1', bytes: 500, reclaimableBytes: 1000, items: [dupKeep, dupCopy, dupFavCopy] }],
+        scannedFiles: 3,
+        hashedFiles: 3,
+        skippedFiles: 0,
+        duplicateFiles: 2,
+        reclaimableBytes: 1000,
+        cancelled: false,
+      };
+    }
+    if (cmd === 'storage_apply') return { done: 1, movedIds: ['bin-1'], bytes: 500, failures: [], cancelled: false };
+    if (cmd === 'storage_inventory') return { items: [dupKeep, dupFavCopy], days: 30 };
+    return { accounts: [], matches: [], dir: '', totalErrors: 0 };
+  });
+
+  await press('nav[aria-label="视频管理"] button:nth-child(3)');
+  await click('开始检测重复视频');
+  expect(invoke).toHaveBeenCalledWith('storage_scan_duplicates');
+  expect(document.body.textContent).toContain('建议保留');
+  expect(document.body.textContent).toContain('已选 1 个副本');
+  expect(document.body.textContent).toContain('已保护 2 个收藏');
+
+  // 手动全选该组全部 3 项，应出现未保留副本告警
+  for (const box of document.querySelectorAll<HTMLInputElement>('.dup-row input:not(:checked)')) {
+    box.click();
+    await nextTick();
+  }
+  expect(document.body.textContent).toContain('该组未保留副本');
+  expect(document.body.textContent).toContain('有 1 组未保留副本');
+
+  // 点按建议勾选副本后恢复仅勾选非收藏副本 dupCopy
+  await click('按建议勾选副本');
+  expect(document.body.textContent).toContain('已选 1 个副本');
+  await click('移入回收站 · 1');
+  expect(document.body.textContent).toContain('dup-copy.mp4');
+  await click('确认移入回收站');
+  expect(invoke).toHaveBeenCalledWith('storage_apply', { action: 'trash', ids: ['dup-copy'] });
+  wrapper.unmount();
+});
+
+test('app shortcuts close NoteEditor before StorageManager and block background refresh/settings', async () => {
+  const { defineComponent } = await import('vue');
+  const { useAppShortcuts } = await import('../src/composables/useAppShortcuts.ts');
+  const { useSettingsStore } = await import('../src/stores/settings.ts');
+  const wrapper = await setup();
+  const storage = useStorageStore();
+  const settings = useSettingsStore();
+  const Host = defineComponent({
+    setup() {
+      useAppShortcuts();
+      return () => null;
+    },
+  });
+  const host = mount(Host, { attachTo: document.body });
+
+  // 在视频管理打开时按 Ctrl+, / F5 不应穿透打开设置或触发背后扫描
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }));
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true }));
+  await flushPromises();
+  expect(settings.isOpen).toBe(false);
+  expect(invoke).not.toHaveBeenCalledWith('scrape_library', expect.anything());
+
+  // 打开备注弹窗后，第一次 Ctrl+W 仅关闭备注，第二次 Ctrl+W 关闭视频管理
+  await press('button[aria-label="添加备注"]');
+  const editor = mount(NoteEditor, { attachTo: document.body });
+  await flushPromises();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true }));
+  await nextTick();
+  expect(storage.editing).toBeNull();
+  expect(storage.request).toBeTruthy();
+
+  editor.unmount();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true }));
+  await nextTick();
+  expect(storage.request).toBeNull();
+
+  host.unmount();
   wrapper.unmount();
 });

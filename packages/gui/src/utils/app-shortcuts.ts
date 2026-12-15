@@ -10,7 +10,14 @@ export type AppShortcutAction =
   | 'focus-search'
   | 'refresh-library';
 
-export type CloseableLayer = 'share' | 'update' | 'settings' | 'player' | 'event';
+export type CloseableLayer =
+  | 'share'
+  | 'update'
+  | 'note'
+  | 'storage'
+  | 'settings'
+  | 'player'
+  | 'event';
 
 export interface ShortcutKeyEvent {
   key: string;
@@ -45,12 +52,16 @@ export function matchAppShortcut(e: ShortcutKeyEvent): AppShortcutAction | null 
 export function nextCloseableLayer(flags: {
   updateCloseable?: boolean;
   shareOpen: boolean;
+  noteOpen?: boolean;
+  storageOpen?: boolean;
   settingsOpen: boolean;
   playerOpen: boolean;
   eventOpen: boolean;
 }): CloseableLayer | null {
   if (flags.shareOpen) return 'share';
   if (flags.updateCloseable) return 'update';
+  if (flags.noteOpen) return 'note';
+  if (flags.storageOpen) return 'storage';
   if (flags.settingsOpen) return 'settings';
   if (flags.playerOpen) return 'player';
   if (flags.eventOpen) return 'event';
@@ -61,6 +72,8 @@ export function nextCloseableLayer(flags: {
 export const CLOSE_BUTTON_SELECTOR: Record<CloseableLayer, string> = {
   share: 'button.share-modal-close',
   update: 'button.update-modal-close',
+  note: 'button.video-note-close',
+  storage: 'button.storage-manager-close',
   settings: 'button.settings-close',
   player: 'button.player-close-top',
   event: 'button.event-list-modal-close',

@@ -60,23 +60,19 @@ export const useStorageStore = defineStore('storage', () => {
     const desired = !marks.value.get(path)?.favorite;
     if (action === 'star') pendingStar.value = { path, active: desired };
     try {
-      const result = await invoke<Inventory>('storage_inventory');
-      updateMarks(result.items, true);
-      const item = result.items.find(i => !i.deletedAt && i.refs.some(r => r.path === path));
-      if (!item) throw new Error();
       if (action === 'note') {
+        const item = await invoke<StorageItem>('storage_item_by_path', { path });
+        updateMarks([item]);
         editing.value = { item };
         return;
       }
-      if (item.problem) throw new Error();
-      if (item.favorite === desired) return;
-      const report = await invoke<StorageReport>('storage_apply', {
-        action: desired ? 'favorite' : 'unfavorite', ids: [item.id],
-      });
-      if (!report.done) throw new Error();
-      updateMarks([{ ...item, favorite: desired }]);
-    } catch {
-      useUiStore().showToast('视频状态已变化，请刷新后重试。', 'error');
+      const updated = await invoke<StorageItem>('storage_toggle_favorite', { path, favorite: desired });
+      updateMarks([updated]);
+    } catch (err) {
+      const msg = typeof err === 'string' && err.trim() && !err.includes('\\') && !err.includes('/')
+        ? err.trim()
+        : '视频状态已变化，请刷新后重试。';
+      useUiStore().showToast(msg, 'error');
     } finally { changing.value = false; pendingStar.value = null; }
   }
 

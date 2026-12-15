@@ -556,4 +556,28 @@ describe('search uses visible labels, exact tags and literal per-video terms', (
     expect(search('翻盘 四杀')).toHaveLength(0);
     expect(search('翻盘 捷丰')).toHaveLength(0);
   });
+
+  test('hash-prefixed words still match video notes and missing video paths do not pollute hit paths', async () => {
+    const { searchMatch, keywords } = await import('../src/utils/video-search.ts');
+    const hashCtx = {
+      accounts: ctx.accounts,
+      marks: new Map([['a.mp4', { note: '#高光 1v4 残局' }]]),
+    };
+    const hit = searchMatch(m, keywords('#高光'), hashCtx);
+    expect(hit).not.toBeNull();
+    expect(hit?.paths).toEqual(new Set(['a.mp4']));
+
+    const missingMatch = mkMatch({
+      openID,
+      matches_id: crypto.randomUUID(),
+      videos: [
+        mkVideo({ video_id: 'v1', video_src: '', video_type: '五杀时刻', video_name: '五杀时刻' }),
+        mkVideo({ video_id: 'v2', video_src: '', video_type: '击杀集锦', video_name: '击杀集锦' }),
+      ],
+    });
+    const missingHit = searchMatch(missingMatch, keywords('五杀'), ctx);
+    expect(missingHit).not.toBeNull();
+    expect(missingHit?.paths?.has('')).toBe(false);
+    expect(missingHit?.paths?.size).toBe(0);
+  });
 });

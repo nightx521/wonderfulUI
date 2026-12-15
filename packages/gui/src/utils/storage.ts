@@ -4,7 +4,7 @@ import type { MatchRecord } from '@wonderful-ui/parser';
 import { matchAchievementCategory } from './match-metadata.ts';
 
 export type StorageAction = 'trash' | 'restore' | 'purge' | 'favorite' | 'unfavorite';
-export type StorageTab = 'library' | 'favorites' | 'bin';
+export type StorageTab = 'library' | 'favorites' | 'duplicates' | 'bin';
 export interface VideoRef {
   account: string;
   matchId: string;
@@ -28,6 +28,17 @@ export interface StorageItem {
 }
 export interface Inventory { items: StorageItem[]; days: number }
 export interface StorageReport { movedIds?: string[]; done: number; bytes: number; failures: string[]; cancelled: boolean }
+export interface DupProgress { phase: 'size' | 'sample' | 'hash'; done: number; total: number }
+export interface DuplicateGroup { hash: string; bytes: number; reclaimableBytes: number; items: StorageItem[] }
+export interface DuplicateScanReport {
+  groups: DuplicateGroup[];
+  scannedFiles: number;
+  hashedFiles: number;
+  skippedFiles: number;
+  duplicateFiles: number;
+  reclaimableBytes: number;
+  cancelled: boolean;
+}
 export const DAY = 86_400_000;
 export const matchKey = (owner: string, game: string) => JSON.stringify([owner, game]);
 export const refKey = (v: VideoRef) => matchKey(v.account, v.matchId);
@@ -165,4 +176,58 @@ export function rangeLabel(key: RangeKey, [a, b]: Bounds) {
   const unit = { date: '', size: ' MB', duration: ' 秒' }[key];
   const interval = a === null ? '≤ ' + fmt(b!) : b === null ? '≥ ' + fmt(a) : fmt(a) + ' – ' + fmt(b);
   return ranges[key] + ' ' + interval + unit;
+}
+
+/**
+ * 为重复检测结果生成默认推荐勾选集合：
+ * 每组保留排序首位（建议保留项），仅自动勾选其余无异常且未收藏的副本，严守收藏保护规则。
+ */
+export function recommendedDuplicateSelection(groups: DuplicateGroup[]): Set<string> {
+  const picked = new Set<string>();
+  for (const group of groups) {
+    for (const item of group.items.slice(1)) {
+      if (!item.problem && !item.favorite) picked.add(item.id);
+    }
+  }
+  return picked;
+}
+
+/** 统计有多少个重复组中所有可用副本均被勾选（即未留下至少 1 份保留副本）。 */
+export function unprotectedDuplicateGroups(groups: DuplicateGroup[], selected: Set<string>): number {
+  let count = 0;
+  for (const group of groups) {
+    const eligible = group.items.filter(item => !item.problem);
+    if (eligible.length > 0 && eligible.every(item => selected.has(item.id))) count++;
+  }
+  return count;
+}
+
+/** 当资料库清单发生变化（移入回收站、收藏、备注更新等）后，就地同步重复检测分组，移除不足 2 份的组。 */
+export function reconcileDuplicateReport(
+  report: DuplicateScanReport,
+  currentItems: StorageItem[],
+): DuplicateScanReport {
+  const activeById = new Map<string, StorageItem>();
+  for (const item of currentItems) {
+    if (!item.deletedAt) activeById.set(item.id, item);
+  }
+  const groups: DuplicateGroup[] = [];
+  for (const group of report.groups) {
+    const kept = group.items
+      .map(item => activeById.get(item.id))
+      .filter((item): item is StorageItem => !!item);
+    if (kept.length < 2) continue;
+    groups.push({
+      ...group,
+      items: kept,
+      reclaimableBytes: group.bytes * (kept.length - 1),
+    });
+  }
+  groups.sort((a, b) => b.reclaimableBytes - a.reclaimableBytes || b.bytes - a.bytes || a.hash.localeCompare(b.hash));
+  return {
+    ...report,
+    groups,
+    duplicateFiles: groups.reduce((n, g) => n + (g.items.length - 1), 0),
+    reclaimableBytes: groups.reduce((n, g) => n + g.reclaimableBytes, 0),
+  };
 }

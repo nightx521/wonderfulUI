@@ -61,7 +61,10 @@ describe('matchAppShortcut', () => {
 describe('nextCloseableLayer', () => {
   test('prefers higher z-order layers', () => {
     expect(
-      nextCloseableLayer({        shareOpen: true,
+      nextCloseableLayer({
+        shareOpen: true,
+        noteOpen: true,
+        storageOpen: true,
         settingsOpen: true,
         playerOpen: true,
         eventOpen: true,
@@ -69,28 +72,54 @@ describe('nextCloseableLayer', () => {
     ).toBe('share');
 
     expect(
-      nextCloseableLayer({        shareOpen: false,
+      nextCloseableLayer({
+        shareOpen: false,
+        noteOpen: true,
+        storageOpen: true,
+        settingsOpen: true,
+        playerOpen: true,
+        eventOpen: true,
+      }),
+    ).toBe('note');
+
+    expect(
+      nextCloseableLayer({
+        shareOpen: false,
+        noteOpen: false,
+        storageOpen: true,
+        settingsOpen: true,
+        playerOpen: true,
+        eventOpen: true,
+      }),
+    ).toBe('storage');
+
+    expect(
+      nextCloseableLayer({
+        shareOpen: false,
         settingsOpen: true,
         playerOpen: true,
         eventOpen: true,
       }),
     ).toBe('settings');
     expect(
-      nextCloseableLayer({        shareOpen: false,
+      nextCloseableLayer({
+        shareOpen: false,
         settingsOpen: false,
         playerOpen: true,
         eventOpen: true,
       }),
     ).toBe('player');
     expect(
-      nextCloseableLayer({        shareOpen: false,
+      nextCloseableLayer({
+        shareOpen: false,
         settingsOpen: false,
         playerOpen: false,
         eventOpen: true,
       }),
     ).toBe('event');
     expect(
-      nextCloseableLayer({        shareOpen: false,
+      nextCloseableLayer({
+        shareOpen: false,
         settingsOpen: false,
         playerOpen: false,
         eventOpen: false,
