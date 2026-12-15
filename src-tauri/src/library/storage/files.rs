@@ -102,7 +102,7 @@ pub fn checked(
     Ok(checked)
 }
 
-pub use platform::{purge, rename};
+pub use platform::{identity_of, purge, rename};
 
 #[cfg(windows)]
 mod platform {
@@ -132,15 +132,7 @@ mod platform {
             .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
     }
 
-    pub fn open(path: &Path, exclusive: bool) -> Result<Checked, &'static str> {
-        let mut options = File::options();
-        options
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .read(true);
-        if exclusive {
-            options.access_mode(0x80000000 | 0x10000).share_mode(0); // GENERIC_READ | DELETE
-        }
-        let file = options.open(path).map_err(|_| BUSY)?;
+    fn inspect_handle(file: &File) -> Result<(String, u64), &'static str> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // The file owns this handle for the entire call.
         unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
@@ -164,6 +156,23 @@ mod platform {
             info.ftLastWriteTime.dwLowDateTime,
             bytes
         );
+        Ok((identity, bytes))
+    }
+
+    pub fn identity_of(file: &File) -> Result<String, &'static str> {
+        inspect_handle(file).map(|(identity, _)| identity)
+    }
+
+    pub fn open(path: &Path, exclusive: bool) -> Result<Checked, &'static str> {
+        let mut options = File::options();
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .read(true);
+        if exclusive {
+            options.access_mode(0x80000000 | 0x10000).share_mode(0); // GENERIC_READ | DELETE
+        }
+        let file = options.open(path).map_err(|_| BUSY)?;
+        let (identity, bytes) = inspect_handle(&file)?;
         Ok(Checked {
             file,
             identity,
@@ -218,6 +227,9 @@ mod platform {
     }
     pub fn plain_dir(_: &Path) -> bool {
         false
+    }
+    pub fn identity_of(_: &File) -> Result<String, &'static str> {
+        Err(UNSAFE)
     }
     pub fn open(_: &Path, _: bool) -> Result<Checked, &'static str> {
         Err(UNSAFE)

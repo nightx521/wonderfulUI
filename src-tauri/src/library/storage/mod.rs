@@ -1,5 +1,6 @@
 //! App-owned overlay on the immutable ACLOS and historical records.
 mod commands;
+pub mod duplicates;
 mod files;
 pub use commands::*;
 pub(crate) use files::in_bin;
@@ -18,7 +19,7 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Reference {
+pub struct Reference {
     account: String,
     match_id: String,
     source: String,
@@ -33,7 +34,7 @@ struct Reference {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Item {
+pub struct Item {
     id: String,
     name: String,
     bytes: u64,
@@ -203,6 +204,190 @@ fn marks(conn: &Connection) -> Result<HashMap<String, VideoMark>> {
     Ok(result)
 }
 
+fn finalize_entry(
+    mut entry: Entry,
+    favorite: bool,
+    note: String,
+) -> Entry {
+    entry.item.refs.sort_by(|a, b| {
+        (&a.account, &a.match_id, &a.video_id, &a.path).cmp(&(
+            &b.account,
+            &b.match_id,
+            &b.video_id,
+            &b.path,
+        ))
+    });
+    let path_key = file_key(&entry);
+    entry.item.favorite = favorite;
+    entry.item.note = note;
+    entry.item.id = sha256_hex(&format!(
+        "{path_key}|{}|{}",
+        entry.identity,
+        serde_json::to_string(&entry.item.refs).unwrap()
+    ));
+    entry
+}
+
+/// 针对单条已登记视频路径定向构建管理条目，避免主页收藏/备注触发全库扫描与全盘文件打开。
+fn active_for_path(conn: &Connection, target_path: &str) -> Result<Option<Entry>> {
+    if target_path.is_empty() || !db::is_library_video_path(conn, target_path).map_err(db_err)? {
+        return Ok(None);
+    }
+    let target = Path::new(target_path);
+    let resolved = files::resolve(target);
+    let original = resolved.clone().unwrap_or_else(|_| target.to_owned());
+    let target_group = key(&original.to_string_lossy());
+    let target_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    let mut candidate_matches: HashSet<(String, String)> = HashSet::new();
+    let mut need_full_fallback = false;
+    let queries = [
+        "SELECT COALESCE(m.openid, ''), v.match_id, v.path FROM videos v JOIN matches m ON m.id = v.match_id WHERE v.path <> ''",
+        "SELECT openid, match_id, path FROM history_videos WHERE path <> ''",
+    ];
+    for sql in queries {
+        let mut stmt = conn.prepare(sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (openid, match_id, row_path) = row.map_err(db_err)?;
+            let row_name = Path::new(&row_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if row_name != target_name {
+                continue;
+            }
+            let row_orig = files::resolve(Path::new(&row_path))
+                .unwrap_or_else(|_| PathBuf::from(&row_path));
+            if key(&row_orig.to_string_lossy()) != target_group {
+                continue;
+            }
+            if openid.is_empty() {
+                need_full_fallback = true;
+                break;
+            }
+            candidate_matches.insert((openid, match_id));
+        }
+        if need_full_fallback {
+            break;
+        }
+    }
+
+    if need_full_fallback {
+        return Ok(active(conn)?
+            .into_iter()
+            .find(|e| key(&e.original.to_string_lossy()) == target_group));
+    }
+
+    let checked = resolved.and_then(|p| files::checked(&p, false, None));
+    let mut entry = Entry {
+        item: Item {
+            id: String::new(),
+            name: target
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            bytes: checked.as_ref().map_or(0, |c| c.bytes),
+            refs: vec![],
+            favorite: false,
+            note: String::new(),
+            problem: checked.as_ref().err().map(|s| s.to_string()),
+            deleted_at: 0,
+            expires_at: 0,
+        },
+        original,
+        identity: checked.map(|c| c.identity).unwrap_or_default(),
+    };
+
+    for (openid, match_id) in candidate_matches {
+        let Ok(m) = db::load_match_rounds(conn, &openid, &match_id) else {
+            continue;
+        };
+        for v in &m.videos {
+            if v.video_src.is_empty() {
+                continue;
+            }
+            let v_path = Path::new(&v.video_src);
+            let v_orig = files::resolve(v_path).unwrap_or_else(|_| v_path.to_owned());
+            if key(&v_orig.to_string_lossy()) != target_group {
+                continue;
+            }
+            if v.video_is_processing == Some(true) {
+                entry.item.problem = Some("录像仍在生成".into());
+            }
+            entry.item.refs.push(Reference {
+                account: m.open_id.clone(),
+                match_id: m.matches_id.clone(),
+                source: source(&m).to_owned(),
+                video_id: v.video_id.clone(),
+                path: v.video_src.clone(),
+                kind: v.video_type.clone(),
+                duration_ms: v.video_duration,
+                time: m.matches_time,
+                map: m.map.map_name.clone().unwrap_or_default(),
+            });
+        }
+    }
+
+    if entry.item.refs.is_empty() {
+        return Ok(None);
+    }
+    let path_key = file_key(&entry);
+    let favorite: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM video_favorites WHERE file_key=?1)",
+            [&path_key],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let note: String = conn
+        .query_row(
+            "SELECT note FROM video_notes WHERE file_key=?1",
+            [&path_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or_default();
+    Ok(Some(finalize_entry(entry, favorite, note)))
+}
+
+fn item_by_path(conn: &Connection, path: &str) -> Result<Item> {
+    active_for_path(conn, path)?
+        .map(|e| e.item)
+        .ok_or_else(|| files::CHANGED.into())
+}
+
+fn toggle_favorite(conn: &Connection, path: &str, favorite: bool) -> Result<Item> {
+    let mut e = active_for_path(conn, path)?.ok_or_else(|| files::CHANGED.to_string())?;
+    if let Some(problem) = &e.item.problem {
+        return Err(problem.clone());
+    }
+    conn.execute(
+        if favorite {
+            "INSERT OR IGNORE INTO video_favorites(file_key) VALUES(?1)"
+        } else {
+            "DELETE FROM video_favorites WHERE file_key=?1"
+        },
+        [file_key(&e)],
+    )
+    .map_err(db_err)?;
+    e.item.favorite = favorite;
+    Ok(e.item)
+}
+
 fn active(conn: &Connection) -> Result<Vec<Entry>> {
     let favorites = conn
         .prepare("SELECT file_key FROM video_favorites")
@@ -271,24 +456,11 @@ fn active(conn: &Connection) -> Result<Vec<Entry>> {
     }
     Ok(groups
         .into_values()
-        .map(|mut entry| {
-            entry.item.refs.sort_by(|a, b| {
-                (&a.account, &a.match_id, &a.video_id, &a.path).cmp(&(
-                    &b.account,
-                    &b.match_id,
-                    &b.video_id,
-                    &b.path,
-                ))
-            });
+        .map(|entry| {
             let path_key = file_key(&entry);
-            entry.item.favorite = favorites.contains(&path_key);
-            entry.item.note = notes.get(&path_key).cloned().unwrap_or_default();
-            entry.item.id = sha256_hex(&format!(
-                "{path_key}|{}|{}",
-                entry.identity,
-                serde_json::to_string(&entry.item.refs).unwrap()
-            ));
-            entry
+            let fav = favorites.contains(&path_key);
+            let note = notes.get(&path_key).cloned().unwrap_or_default();
+            finalize_entry(entry, fav, note)
         })
         .collect())
 }
@@ -350,7 +522,7 @@ fn save_note(conn: &Connection, path_key: &str, note: &str) -> Result<()> {
     }.map(|_| ()).map_err(db_err)
 }
 
-fn edit_note(conn: &Connection, id: &str, note: &str) -> Result<()> {
+fn edit_note(conn: &Connection, id: &str, note: &str, path: Option<&str>) -> Result<()> {
     let note = note.trim();
     if note.chars().count() > 500 {
         return Err("备注不能超过 500 字".into());
@@ -368,10 +540,16 @@ fn edit_note(conn: &Connection, id: &str, note: &str) -> Result<()> {
         e.item.note = note.to_owned();
         return write_entry(conn, id, &e);
     }
-    let e = active(conn)?
-        .into_iter()
-        .find(|e| e.item.id == id && !e.original.as_os_str().is_empty())
-        .ok_or(files::CHANGED)?;
+    let e = if let Some(target) = path.filter(|p| !p.is_empty()) {
+        active_for_path(conn, target)?
+            .filter(|e| e.item.id == id && !e.original.as_os_str().is_empty())
+            .ok_or(files::CHANGED)?
+    } else {
+        active(conn)?
+            .into_iter()
+            .find(|e| e.item.id == id && !e.original.as_os_str().is_empty())
+            .ok_or(files::CHANGED)?
+    };
     save_note(conn, &file_key(&e), note)
 }
 

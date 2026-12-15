@@ -106,8 +106,8 @@ fn schema_is_current(conn: &Connection) -> Result<bool> {
     if version != Some(CURRENT_SCHEMA_VERSION) {
         return Ok(false);
     }
-    let tables: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta','sources','scrape_jobs','accounts','account_preferences','snapshot_achievements','matches','videos','events','assets','history_devices','history_accounts','history_matches','history_videos','video_trash','video_favorites')", [], |row| row.get(0))?;
-    if tables != 16 || !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignored_record_warnings')",[],|r|r.get::<_,bool>(0))? {
+    let tables: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta','sources','scrape_jobs','accounts','account_preferences','snapshot_achievements','matches','videos','events','assets','history_devices','history_accounts','history_matches','history_videos','video_trash','video_favorites','video_notes')", [], |row| row.get(0))?;
+    if tables != 17 || !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignored_record_warnings')",[],|r|r.get::<_,bool>(0))? {
         return Ok(false);
     }
     for column in [
@@ -875,5 +875,42 @@ mod tests {
             .collect::<Result<Vec<_>>>()
             .expect("rows collected");
         assert_eq!(orders, vec![("a".into(), 7), ("b".into(), 8)]);
+    }
+
+    #[test]
+    fn upgrade_from_beta2_without_video_notes_triggers_migration() {
+        let conn = open_memory_for_test().expect("memory db opens");
+        configure_library_connection(&conn, std::path::Path::new(":memory:"))
+            .expect("initial setup succeeds");
+        conn.execute(
+            "INSERT INTO video_favorites(file_key) VALUES('existing-fav')",
+            [],
+        )
+        .expect("seed existing favorite");
+        // 模拟 1.3.0-beta.1 / beta.2 升级：schema 11 已存在，但缺少 beta.3 新增的 video_notes 表
+        conn.execute_batch("DROP TABLE video_notes;")
+            .expect("drop video_notes to simulate beta.2");
+        assert!(
+            !schema_is_current(&conn).expect("schema check succeeds"),
+            "missing video_notes must invalidate schema_is_current"
+        );
+
+        configure_library_connection(&conn, std::path::Path::new(":memory:"))
+            .expect("reopen migrates missing video_notes");
+        assert!(schema_is_current(&conn).expect("schema becomes current"));
+        let fav_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM video_favorites", [], |r| r.get(0))
+            .expect("favorites preserved");
+        assert_eq!(fav_count, 1);
+        let note_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM video_notes", [], |r| r.get(0))
+            .expect("video_notes exists");
+        assert_eq!(note_count, 0);
+
+        // 迁移完成后再次打开不得重复写盘
+        let changes_before = conn.total_changes();
+        configure_library_connection(&conn, std::path::Path::new(":memory:"))
+            .expect("second reopen is no-op");
+        assert_eq!(conn.total_changes(), changes_before);
     }
 }

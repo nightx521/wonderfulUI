@@ -331,9 +331,9 @@ fn relocated_recording_junction_uses_only_external_folder() {
 fn confirmed_favorite_and_note_round_trip_and_purge() {
     let f = Fixture::new();
     let id = f.item().id;
-    assert!(edit_note(&f.conn, "unknown", "test").is_err());
-    assert!(edit_note(&f.conn, &id, &"字".repeat(501)).is_err());
-    edit_note(&f.conn, &id, "  测试备注  ").unwrap();
+    assert!(edit_note(&f.conn, "unknown", "test", None).is_err());
+    assert!(edit_note(&f.conn, &id, &"字".repeat(501), None).is_err());
+    edit_note(&f.conn, &id, "  测试备注  ", Some(f.path.to_str().unwrap())).unwrap();
     assert_eq!(f.item().note, "测试备注");
     let current = marks(&f.conn).unwrap();
     let mark = &current[f.path.to_str().unwrap()];
@@ -362,15 +362,15 @@ fn confirmed_favorite_and_note_round_trip_and_purge() {
     assert!(bin.favorite);
     assert!(marks(&f.conn).unwrap().is_empty());
     assert_eq!(bin.note, "测试备注");
-    edit_note(&f.conn, &bin.id, "新备注").unwrap();
+    edit_note(&f.conn, &bin.id, "新备注", None).unwrap();
     assert_eq!(f.act(Action::Restore, &bin.id).done, 1);
     let restored = f.item();
     assert!(restored.favorite);
     assert_eq!(restored.note, "新备注");
     assert_eq!(f.act(Action::Unfavorite, &restored.id).done, 1);
-    edit_note(&f.conn, &restored.id, "").unwrap();
+    edit_note(&f.conn, &restored.id, "", Some(f.path.to_str().unwrap())).unwrap();
     assert!(f.item().note.is_empty());
-    edit_note(&f.conn, &restored.id, "清除备注").unwrap();
+    edit_note(&f.conn, &restored.id, "清除备注", None).unwrap();
     let e = f.trash();
     assert_eq!(f.act(Action::Purge, &e.item.id).done, 1);
     let raw: String = f
@@ -392,7 +392,7 @@ fn expired_favorite_does_not_erase_replacement_marks() {
     let f = Fixture::new();
     let id = f.item().id;
     f.act(Action::Favorite, &id);
-    edit_note(&f.conn, &id, "old").unwrap();
+    edit_note(&f.conn, &id, "old", None).unwrap();
     let moved = apply(
         &f.conn,
         Action::Trash,
@@ -405,10 +405,172 @@ fn expired_favorite_does_not_erase_replacement_marks() {
     fs::write(&f.path, b"replacement fixture").unwrap();
     let replacement = active(&f.conn).unwrap().pop().unwrap().item;
     assert!(!replacement.favorite && replacement.note.is_empty());
-    edit_note(&f.conn, &replacement.id, "new").unwrap();
+    edit_note(&f.conn, &replacement.id, "new", Some(f.path.to_str().unwrap())).unwrap();
     f.act(Action::Favorite, &replacement.id);
     assert_eq!(expire(&f.conn, i64::MAX).unwrap(), 1);
     assert!(f.item().favorite);
     assert_eq!(f.item().note, "new");
     assert_eq!(fs::read(&f.path).unwrap(), b"replacement fixture");
+}
+
+#[test]
+fn single_path_lookup_and_toggle_match_full_active() {
+    let f = Fixture::new();
+    let other_path = f.root.join("other.mp4");
+    fs::write(&other_path, b"other clip").unwrap();
+    let second_game = Uuid::new_v4().to_string();
+    let json = serde_json::json!({
+        "matches_id": second_game, "openID": f.account, "matches_time": 20,
+        "map": {"map_name": "亚海悬城"},
+        "videos": [
+            {"video_id": "v-shared", "video_type": "四杀时刻", "video_src": f.path},
+            {"video_id": "v-other", "video_type": "三杀时刻", "video_src": other_path}
+        ]
+    });
+    f.conn
+        .execute(
+            "INSERT INTO matches(id,source_id,source_match_id,openid,matches_time,stats_json,raw_json,last_seen_at) VALUES(?1,'s',?1,?2,20,'{}',?3,1)",
+            params![second_game, f.account, json.to_string()],
+        )
+        .unwrap();
+    f.conn
+        .execute(
+            "INSERT INTO videos(id,match_id,source_id,source_video_id,path,last_seen_at) VALUES('v-shared',?1,'s','v-shared',?2,1), ('v-other',?1,'s','v-other',?3,1)",
+            params![second_game, f.path.to_string_lossy(), other_path.to_string_lossy()],
+        )
+        .unwrap();
+
+    // 未登记路径必须被拒绝
+    let unregistered = f.root.join("unregistered.mp4");
+    fs::write(&unregistered, b"nope").unwrap();
+    assert!(item_by_path(&f.conn, unregistered.to_str().unwrap()).is_err());
+    assert!(toggle_favorite(&f.conn, unregistered.to_str().unwrap(), true).is_err());
+
+    // 单路径查询与全量 active 逐字段一致（含多引用合并）
+    let full = active(&f.conn)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.item.refs.len() == 2)
+        .unwrap()
+        .item;
+    let fast = item_by_path(&f.conn, f.path.to_str().unwrap()).unwrap();
+    assert_eq!(fast.id, full.id);
+    assert_eq!(fast.bytes, full.bytes);
+    assert_eq!(fast.refs.len(), 2);
+
+    // 单路径收藏切换与单路径备注编辑
+    let starred = toggle_favorite(&f.conn, f.path.to_str().unwrap(), true).unwrap();
+    assert!(starred.favorite);
+    edit_note(&f.conn, &starred.id, "单路径备注", Some(f.path.to_str().unwrap())).unwrap();
+    let refreshed = item_by_path(&f.conn, f.path.to_str().unwrap()).unwrap();
+    assert!(refreshed.favorite);
+    assert_eq!(refreshed.note, "单路径备注");
+    let unstarred = toggle_favorite(&f.conn, f.path.to_str().unwrap(), false).unwrap();
+    assert!(!unstarred.favorite);
+    assert_eq!(unstarred.note, "单路径备注");
+}
+
+#[test]
+fn duplicate_scan_detects_exact_copies_and_ranks_keep_candidates() {
+    let f = Fixture::new();
+    let add_clip = |game_id: &str, vid: &str, time: i64, path: &Path| {
+        let json = serde_json::json!({
+            "matches_id": game_id, "openID": f.account, "matches_time": time,
+            "map": {"map_name": "微风岛屿"},
+            "videos": [{"video_id": vid, "video_type": "击杀集锦", "video_src": path, "video_duration": 12000}]
+        });
+        f.conn
+            .execute(
+                "INSERT INTO matches(id,source_id,source_match_id,openid,matches_time,stats_json,raw_json,last_seen_at) VALUES(?1,'s',?1,?2,?3,'{}',?4,1)",
+                params![game_id, f.account, time, json.to_string()],
+            )
+            .unwrap();
+        f.conn
+            .execute(
+                "INSERT INTO videos(id,match_id,source_id,source_video_id,path,last_seen_at) VALUES(?1,?2,'s',?1,?3,1)",
+                params![vid, game_id, path.to_string_lossy()],
+            )
+            .unwrap();
+    };
+
+    // 1. 大于 192 KiB 的完全相同文件对（触发大小 -> 头中尾抽样 -> 全文件 SHA-256 三阶段）
+    let mut big_payload = vec![0x5Au8; 320 * 1024];
+    for (idx, b) in big_payload.iter_mut().enumerate() {
+        *b = ((idx * 31) & 0xFF) as u8;
+    }
+    let big_a = f.root.join("big_a.mp4");
+    let big_b = f.root.join("big_b.mp4");
+    fs::write(&big_a, &big_payload).unwrap();
+    fs::write(&big_b, &big_payload).unwrap();
+
+    // 2. 与 big_payload 大小相同、头/中/尾各 64 KiB 完全相同，但非抽样位置相差 1 字节的“伪重复”文件
+    let mut almost_same = big_payload.clone();
+    almost_same[70 * 1024] ^= 0x01; // 落在头 64 KiB 与中间 64 KiB 之间的空隙！
+    let big_diff = f.root.join("big_diff.mp4");
+    fs::write(&big_diff, &almost_same).unwrap();
+
+    // 3. 小于 192 KiB 的重复小文件对（小文件一步全哈希）
+    let small_a = f.root.join("small_a.mp4");
+    let small_b = f.root.join("small_b.mp4");
+    fs::write(&small_a, b"exact small clip content").unwrap();
+    fs::write(&small_b, b"exact small clip content").unwrap();
+
+    // 4. 缺失文件（应计入 skipped，不参与重复分组）
+    let missing = f.root.join("missing.mp4");
+
+    add_clip(&Uuid::new_v4().to_string(), "v-big-a", 100, &big_a);
+    add_clip(&Uuid::new_v4().to_string(), "v-big-b", 200, &big_b);
+    add_clip(&Uuid::new_v4().to_string(), "v-big-diff", 300, &big_diff);
+    add_clip(&Uuid::new_v4().to_string(), "v-small-a", 400, &small_a);
+    add_clip(&Uuid::new_v4().to_string(), "v-small-b", 500, &small_b);
+    add_clip(&Uuid::new_v4().to_string(), "v-missing", 600, &missing);
+
+    // 收藏 big_b，验证推荐保留顺序把已收藏项排在第一位（尽管时间比 big_a 晚）
+    toggle_favorite(&f.conn, big_b.to_str().unwrap(), true).unwrap();
+    // 给 small_b 添加备注，验证有备注项排在无备注项之前
+    let small_b_item = item_by_path(&f.conn, small_b.to_str().unwrap()).unwrap();
+    edit_note(&f.conn, &small_b_item.id, "精彩四杀", Some(small_b.to_str().unwrap())).unwrap();
+
+    let mut phases = Vec::new();
+    let report = duplicates::scan(active(&f.conn).unwrap(), || false, |p| phases.push(p.phase));
+    assert!(!report.cancelled);
+    assert_eq!(report.groups.len(), 2, "only exact duplicates should be grouped");
+    assert_eq!(report.duplicate_files, 2);
+    assert_eq!(report.skipped_files, 1);
+    assert!(phases.contains(&"size") && phases.contains(&"sample") && phases.contains(&"hash"));
+
+    // 第一组应为可释放空间更大的 320 KiB 组，且 big_diff 未被误报
+    let big_group = &report.groups[0];
+    assert_eq!(big_group.bytes, (320 * 1024) as u64);
+    assert_eq!(big_group.items.len(), 2);
+    assert_eq!(big_group.items[0].name, "big_b.mp4");
+    assert!(big_group.items[0].favorite);
+    assert_eq!(big_group.items[1].name, "big_a.mp4");
+
+    // 第二组为小文件组，有备注的 small_b 排首位
+    let small_group = &report.groups[1];
+    assert_eq!(small_group.items.len(), 2);
+    assert_eq!(small_group.items[0].name, "small_b.mp4");
+    assert_eq!(small_group.items[0].note, "精彩四杀");
+    assert_eq!(small_group.items[1].name, "small_a.mp4");
+
+    // 取消扫描立即中止且不修改任何文件
+    let cancelled = duplicates::scan(active(&f.conn).unwrap(), || true, |_| {});
+    assert!(cancelled.cancelled);
+    assert!(big_a.exists() && big_b.exists() && big_diff.exists());
+
+    // 将大文件组中的非保留副本（big_a）移入回收站后，再次扫描仅剩小文件重复组
+    let trash_report = apply(
+        &f.conn,
+        Action::Trash,
+        vec![big_group.items[1].id.clone()],
+        &HashSet::new(),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(trash_report.done, 1);
+    let after = duplicates::scan(active(&f.conn).unwrap(), || false, |_| {});
+    assert_eq!(after.groups.len(), 1);
+    assert_eq!(after.groups[0].items[0].name, "small_b.mp4");
+    assert!(big_b.exists());
 }

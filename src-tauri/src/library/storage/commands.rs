@@ -1,11 +1,14 @@
+use super::duplicates::{self, DuplicateScanReport};
 use super::*;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
 use tauri::{Emitter, Manager};
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
+static DUP_CANCEL: AtomicBool = AtomicBool::new(false);
+static DUP_GEN: AtomicU64 = AtomicU64::new(0);
 static PREVIEW: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 fn with_library<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -42,8 +45,43 @@ pub async fn storage_marks() -> Result<HashMap<String, VideoMark>> {
 }
 
 #[tauri::command]
-pub async fn storage_note(id: String, note: String) -> Result<()> {
-    crate::run_blocking(move || with_library(|conn| edit_note(conn, &id, &note))).await
+pub async fn storage_note(id: String, note: String, path: Option<String>) -> Result<()> {
+    crate::run_blocking(move || with_library(|conn| edit_note(conn, &id, &note, path.as_deref())))
+        .await
+}
+
+#[tauri::command]
+pub async fn storage_item_by_path(path: String) -> Result<Item> {
+    crate::run_blocking(move || with_library(|conn| item_by_path(conn, &path))).await
+}
+
+#[tauri::command]
+pub async fn storage_toggle_favorite(path: String, favorite: bool) -> Result<Item> {
+    crate::run_blocking(move || with_library(|conn| toggle_favorite(conn, &path, favorite))).await
+}
+
+#[tauri::command]
+pub async fn storage_scan_duplicates(app: tauri::AppHandle) -> Result<DuplicateScanReport> {
+    let gen = DUP_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    DUP_CANCEL.store(false, Ordering::Release);
+    crate::run_blocking(move || {
+        // 先在短锁内读取活跃清单快照，避免耗时的磁盘流式哈希长时间阻塞资料库扫描或标记保存
+        let entries = with_library(active)?;
+        let report = duplicates::scan(
+            entries,
+            || DUP_CANCEL.load(Ordering::Acquire) || DUP_GEN.load(Ordering::Acquire) != gen,
+            |progress| {
+                let _ = app.emit("wui://storage-dup-progress", progress);
+            },
+        );
+        Ok(report)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn storage_cancel_duplicates() {
+    DUP_CANCEL.store(true, Ordering::Release);
 }
 
 #[tauri::command]
