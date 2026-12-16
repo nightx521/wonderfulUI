@@ -1,5 +1,6 @@
 import type { MatchRecord } from '@wonderful-ui/parser';
 import { keywords, searchMatch, type SearchContext } from './video-search.ts';
+import { matchMarkKey } from './storage.ts';
 import {
   createTable,
   getCoreRowModel,
@@ -59,10 +60,28 @@ function columnFiltersFromState(filters: FilterState): ColumnFiltersState {
   return columnFilters;
 }
 
+function matchMarkTags(m: MatchRecord, context?: SearchContext): ('favorite' | 'noted')[] {
+  const mark = context?.matchMarks?.get(matchMarkKey(m));
+  if (!mark) return [];
+  const tags: ('favorite' | 'noted')[] = [];
+  if (mark.favorite) tags.push('favorite');
+  if (mark.note?.trim()) tags.push('noted');
+  return tags;
+}
+
 function tableRows(matches: MatchRecord[], filters: FilterState, context?: SearchContext): MatchRecord[] {
   const terms = keywords(filters.query);
+  const selectedMarks = filters.matchMarks ?? [];
+  let data = matches;
+  if (selectedMarks.length) {
+    const allowed = new Set(selectedMarks);
+    data = data.filter(m => matchMarkTags(m, context).some(tag => allowed.has(tag)));
+  }
+  if (terms.length) {
+    data = data.filter(m => searchMatch(m, terms, context));
+  }
   const table = createTable<MatchRecord>({
-    data: terms.length ? matches.filter(m => searchMatch(m, terms, context)) : matches,
+    data,
     columns,
     state: { columnFilters: columnFiltersFromState(filters) },
     onStateChange: () => {},
@@ -94,8 +113,28 @@ function valueCounts(matches: MatchRecord[], key: CategoryKey): Map<string, numb
 
 // Facets ignore free-text search so typing a temporary query does not
 // make persisted category selections disappear.
-export function facetValueCounts(matches: MatchRecord[], filters: FilterState, key: CategoryKey): Map<string, number> {
-  return valueCounts(tableRows(matches, { ...filters, query: '', [key]: [] }), key);
+export function facetValueCounts(
+  matches: MatchRecord[],
+  filters: FilterState,
+  key: CategoryKey,
+  context?: SearchContext,
+): Map<string, number> {
+  return valueCounts(tableRows(matches, { ...filters, query: '', [key]: [] }, context), key);
+}
+
+/** 统计“已收藏对局”和“有对局备注”的筛选计数（遵循与其他分类相同的互不排斥分面语义）。 */
+export function matchMarkFacetCounts(
+  matches: MatchRecord[],
+  filters: FilterState,
+  context?: SearchContext,
+): Map<'favorite' | 'noted', number> {
+  const counts = new Map<'favorite' | 'noted', number>();
+  for (const m of tableRows(matches, { ...filters, query: '', matchMarks: [] }, context)) {
+    for (const tag of matchMarkTags(m, context)) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return counts;
 }
 
 export function rangeBounds(matches: MatchRecord[], key: RangeKey): [number, number] {

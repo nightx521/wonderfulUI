@@ -4,7 +4,8 @@
   </Teleport>
   <div v-if="booted" class="app" :class="{ 'is-filter-open': filter.filterBarOpen }">
     <StorageManager v-if="storage.request" />
-    <NoteEditor v-if="storage.editing" />
+    <NoteEditor v-if="storage.editing || storage.editingMatch" />
+    <MatchUnfavoriteDialog v-if="storage.unfavoriteMatchPrompt" />
     <div v-if="storage.undoBatch && !storage.request" class="undo-toast" role="status">
       {{ storage.undoBatch.message }} <button @click="storage.undo()">撤销</button>
     </div>
@@ -65,6 +66,7 @@ import {
 } from './utils/startup-refresh.ts';
 
 import NoteEditor from './components/storage/NoteEditor.vue';
+import MatchUnfavoriteDialog from './components/storage/MatchUnfavoriteDialog.vue';
 import { useStorageStore } from './stores/storage.ts';
 
 const storage = useStorageStore();

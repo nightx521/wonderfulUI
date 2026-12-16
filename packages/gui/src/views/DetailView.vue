@@ -40,9 +40,48 @@
             {{ detailSubText }}
           </div>
         </div>
-        <button v-if="match.videos.length" type="button" class="manage-game"
+      </div>
+
+      <div class="detail-match-actions">
+        <button
+          type="button"
+          class="detail-action-btn"
+          :class="{ 'is-starred': !!matchMark?.favorite }"
+          :disabled="storage.changing"
+          :aria-pressed="!!matchMark?.favorite"
+          :aria-label="matchMark?.favorite ? '取消收藏对局' : '收藏对局'"
+          :title="matchMark?.favorite ? '取消收藏对局' : '收藏对局（同时收藏局内可用视频）'"
+          @click="storage.toggleMatchFavorite(match)"
+        >
+          <WIcon :icon="matchMark?.favorite ? 'ph:star-fill' : 'ph:star'" :size="14" />
+          <span>{{ matchMark?.favorite ? '已收藏对局' : '收藏对局' }}</span>
+        </button>
+        <button
+          type="button"
+          class="detail-action-btn"
+          :class="{ 'has-note': !!matchMark?.note }"
+          :disabled="storage.changing"
+          :aria-label="matchMark?.note ? '编辑对局备注' : '添加对局备注'"
+          :title="matchMark?.note ? '编辑对局备注' : '添加对局备注'"
+          @click="storage.openMatchNote(match)"
+        >
+          <WIcon icon="ph:pencil-simple" :size="14" />
+          <span>{{ matchMark?.note ? '编辑备注' : '对局备注' }}</span>
+        </button>
+        <button v-if="match.videos.length" type="button" class="manage-game push"
           @click="storage.open({ tab: 'library', wholeMatch: true, scope: [recordKey(match)] })">管理本局</button>
       </div>
+
+      <button
+        v-if="matchMark?.note"
+        type="button"
+        class="match-note-bar"
+        :title="matchMark.note"
+        @click="storage.openMatchNote(match)"
+      >
+        <WIcon icon="ph:file-text" :size="13" />
+        <span>{{ matchMark.note }}</span>
+      </button>
 
       <!-- stats: 3x2 card grid -->
       <div class="detail-stats-row" :data-tip="statsHint || undefined">
@@ -308,6 +347,7 @@ import { recordKey, cleared } from '../utils/storage.ts';
 
 const storage = useStorageStore();
 const match = computed(() => detail.selectedMatch);
+const matchMark = computed(() => match.value ? storage.matchMarkOf(match.value) : undefined);
 function starred(path: string) {
   return storage.pendingStar?.path === path ? storage.pendingStar.active : !!storage.marks.get(path)?.favorite;
 }
@@ -957,6 +997,32 @@ onUnmounted(() => {
 :is(.montage-card,.moment-card):not(:hover) .card-star[aria-pressed=false]:not(:focus-visible):not(.removed) { opacity: 0; }
 .clip-note { display: flex; align-items: center; gap: 4px; width: 100%; padding: 0 8px 7px; color: var(--warn); cursor: pointer; font-size: 12px; }
 .clip-note span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.detail-match-actions {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin: -6px 0 12px;
+}
+.detail-action-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 9px; font-size: 12px; color: var(--ink-2);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: transparent; cursor: pointer; white-space: nowrap;
+}
+.detail-action-btn:hover:enabled { background: var(--surface-3); color: var(--ink); }
+.detail-action-btn:disabled { opacity: .45; cursor: default; }
+.detail-action-btn.is-starred, .detail-action-btn.has-note {
+  color: var(--warn);
+  border-color: color-mix(in oklch, var(--warn) 45%, var(--border));
+}
+.detail-match-actions .push { margin-left: auto; }
+.match-note-bar {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  margin: -4px 0 12px; padding: 7px 10px;
+  border: 1px solid color-mix(in oklch, var(--warn) 35%, var(--border));
+  border-radius: var(--radius); background: var(--surface-2);
+  color: var(--warn); font-size: 12px; text-align: left; cursor: pointer;
+}
+.match-note-bar:hover { background: var(--surface-3); }
+.match-note-bar span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 
 <style>

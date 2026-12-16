@@ -19,6 +19,22 @@
     </div>
   </template>
 
+  <div v-if="markEntries.length > 0" class="filter-section" data-filter-key="matchMarks">
+    <div class="filter-section-title">对局标记</div>
+    <div class="filter-chips">
+      <button
+        v-for="entry in markEntries"
+        :key="entry.value"
+        class="filter-chip"
+        :class="{ 'is-active': entry.active }"
+        type="button"
+        :aria-pressed="entry.active"
+        :data-value="entry.value"
+        @click="onMarkClick(entry.value)"
+      >{{ entry.display }} {{ entry.count }}</button>
+    </div>
+  </div>
+
   <div class="filter-section filter-section--date" data-filter-key="dateRange">
     <div class="filter-section-title">日期</div>
     <div class="filter-chips date-filter-presets">
@@ -122,7 +138,7 @@ import {
   CATEGORY_KEYS, ADVANCED_RANGE_KEYS,
   type CategoryKey, type FilterState, type RangeKey,
 } from '../../utils/filters.ts';
-import { facetValueCounts, rangeBounds } from '../../utils/filter-engine.ts';
+import { facetValueCounts, matchMarkFacetCounts, rangeBounds } from '../../utils/filter-engine.ts';
 import type { MatchRecord } from '@wonderful-ui/parser';
 import { useFilterStore } from '../../stores/filter.ts';
 import { useAccountStore, ALL_ACCOUNTS } from '../../stores/account.ts';
@@ -156,7 +172,7 @@ const sections = computed(() => {
   }
   return CATEGORY_KEYS.map(key => {
     if (key === 'roomTypes') {
-      const counts = facetValueCounts(allMatches.value, filterStore.filters, key);
+      const counts = facetValueCounts(allMatches.value, filterStore.filters, key, filterStore.context);
       const selected = filterStore.filters.roomTypes;
       return {
         key, label: CAT_LABELS[key],
@@ -168,10 +184,10 @@ const sections = computed(() => {
       };
     }
     if (key === 'videoTypes') {
-      const counts = facetValueCounts(allMatches.value, filterStore.filters, 'videoTypes');
+      const counts = facetValueCounts(allMatches.value, filterStore.filters, 'videoTypes', filterStore.context);
       if (filterStore.filters.videoTypes.length === 0 && counts.size <= 1) return null;
     }
-    const counts = facetValueCounts(allMatches.value, filterStore.filters, key);
+    const counts = facetValueCounts(allMatches.value, filterStore.filters, key, filterStore.context);
     const entries = [...counts.entries()]
       .sort((a, b) => key === 'achievements'
         ? ['mvp', 'svp', 'other'].indexOf(a[0]) - ['mvp', 'svp', 'other'].indexOf(b[0])
@@ -197,6 +213,29 @@ const sections = computed(() => {
     entries: Array<{ value: string; count: number; active: boolean; display: string }>;
   }>;
 });
+
+const markEntries = computed(() => {
+  const counts = matchMarkFacetCounts(allMatches.value, filterStore.filters, filterStore.context);
+  const selected = new Set(filterStore.filters.matchMarks ?? []);
+  const defs: Array<{ value: 'favorite' | 'noted'; display: string }> = [
+    { value: 'favorite', display: '已收藏对局' },
+    { value: 'noted', display: '有对局备注' },
+  ];
+  return defs
+    .map(item => ({
+      ...item,
+      count: counts.get(item.value) ?? 0,
+      active: selected.has(item.value),
+    }))
+    .filter(item => item.count > 0 || item.active);
+});
+
+function onMarkClick(value: 'favorite' | 'noted') {
+  const set = new Set(filterStore.filters.matchMarks ?? []);
+  if (set.has(value)) set.delete(value);
+  else set.add(value);
+  filterStore.setFilters({ matchMarks: [...set] });
+}
 
 function onChipClick(key: CategoryKey, value: string) {
   if (key === 'roomTypes') {

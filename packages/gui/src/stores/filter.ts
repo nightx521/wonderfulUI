@@ -54,6 +54,7 @@ export const useFilterStore = defineStore('filter', () => {
   const context = computed<SearchContext>(() => ({
     accounts: new Map(account.accounts.map(a => [a.openid, a])),
     marks: storage.marks,
+    matchMarks: storage.matchMarks,
   }));
   function searchHit(m: MatchRecord) {
     return searchMatch(m, keywords(filters.value.query), context.value);
@@ -74,7 +75,15 @@ export const useFilterStore = defineStore('filter', () => {
 
   function clearFilter(key: string, value?: string) {
     if (key === '__all__') {
-      setFilters({ ...EMPTY_FILTERS, query: filters.value.query });
+      setFilters({ ...EMPTY_FILTERS, matchMarks: [], query: filters.value.query });
+      return;
+    }
+    if (key === 'matchMarks') {
+      if (value !== undefined) {
+        setFilters({ matchMarks: (filters.value.matchMarks ?? []).filter(v => v !== value) });
+      } else {
+        setFilters({ matchMarks: [] });
+      }
       return;
     }
     if (key === 'query') {

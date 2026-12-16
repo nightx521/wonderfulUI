@@ -115,6 +115,26 @@
             <WIcon icon="ph:folder-open" :size="14" />
             <span class="match-context-item-label">打开对局文件夹</span>
           </button>
+          <button
+            class="match-context-item"
+            type="button"
+            role="menuitem"
+            :disabled="storage.changing"
+            @click="onCtxToggleMatchFavorite"
+          >
+            <WIcon :icon="storage.matchMarkOf(ctxMenu.match)?.favorite ? 'ph:star-fill' : 'ph:star'" :size="14" />
+            <span class="match-context-item-label">{{ storage.matchMarkOf(ctxMenu.match)?.favorite ? '取消收藏对局' : '收藏对局' }}</span>
+          </button>
+          <button
+            class="match-context-item"
+            type="button"
+            role="menuitem"
+            :disabled="storage.changing"
+            @click="onCtxMatchNote"
+          >
+            <WIcon icon="ph:pencil-simple" :size="14" />
+            <span class="match-context-item-label">{{ storage.matchMarkOf(ctxMenu.match)?.note ? '编辑对局备注' : '添加对局备注' }}</span>
+          </button>
         </template>
         <template v-else-if="ctxMenu?.kind === 'scan'">
           <button
@@ -412,7 +432,7 @@ async function onRecoveryScan() {
 // Right-click blank →「扫描资料库」only.
 
 type CtxMenuState =
-  | { x: number; y: number; kind: 'folder'; videoPath: string | null }
+  | { x: number; y: number; kind: 'folder'; videoPath: string | null; match: MatchRecord }
   | { x: number; y: number; kind: 'scan' };
 
 const ctxMenu = ref<CtxMenuState | null>(null);
@@ -548,6 +568,7 @@ function onRowContextMenu(e: MouseEvent, m: MatchRecord) {
     y: e.clientY,
     kind: 'folder',
     videoPath: firstMatchVideoPath(m),
+    match: m,
   });
 }
 
@@ -568,6 +589,18 @@ function onCtxOpenFolder() {
   invoke('reveal_in_explorer', { path }).catch((err) => {
     ui.showToast(`打开资源管理器失败: ${err}`, 'error');
   });
+}
+
+function onCtxToggleMatchFavorite() {
+  const m = ctxMenu.value?.kind === 'folder' ? ctxMenu.value.match : null;
+  closeCtxMenu();
+  if (m) void storage.toggleMatchFavorite(m);
+}
+
+function onCtxMatchNote() {
+  const m = ctxMenu.value?.kind === 'folder' ? ctxMenu.value.match : null;
+  closeCtxMenu();
+  if (m) storage.openMatchNote(m);
 }
 
 function onCtxScan() {

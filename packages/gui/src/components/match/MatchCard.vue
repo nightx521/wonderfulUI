@@ -46,6 +46,7 @@
       <div class="match-line match-line-1">
         <span class="match-heading">
           <span class="match-agent">{{ agentName }}</span>
+          <WIcon v-if="matchMark?.favorite" icon="ph:star-fill" :size="12" class="match-star-badge" title="已收藏对局" aria-label="已收藏对局" />
           <RankBadge v-if="rank" :rank="rank" />
         </span>
         <span
@@ -87,6 +88,9 @@
         <span class="match-time">{{ timeText }}</span>
         <span class="match-sep-dot">·</span>
         <span class="match-account">{{ accountLabel }}</span>
+        <span v-if="matchMark?.note" class="match-note-pill" :title="'对局备注：' + matchMark.note">
+          <WIcon icon="ph:file-text" :size="11" />
+        </span>
         <span v-if="reason" class="search-hit" :title="reason">命中 {{ reason }}</span>
       </div>
     </div>
@@ -126,6 +130,7 @@ defineEmits<{
 
 const account = useAccountStore();
 const storage = useStorageStore();
+const matchMark = computed(() => storage.matchMarkOf(props.match));
 const stars = computed(() => props.match.videos.filter(v => storage.marks.get(v.video_src)?.favorite).length);
 
 // Real DOM id required by listbox aria-activedescendant.
@@ -393,5 +398,6 @@ function onModeIconError() { modeIconFailed.value = true; }
   flex-shrink: 0;
 }
 .search-hit { margin-left: 8px; color: var(--warn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.star-count { color: var(--warn); }
+.star-count, .match-star-badge { color: var(--warn); flex-shrink: 0; }
+.match-note-pill { display: inline-flex; align-items: center; margin-left: 6px; color: var(--warn); flex-shrink: 0; }
 </style>

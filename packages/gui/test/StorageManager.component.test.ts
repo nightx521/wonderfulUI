@@ -454,3 +454,121 @@ test('app shortcuts close NoteEditor before StorageManager and block background 
   host.unmount();
   wrapper.unmount();
 });
+
+test('duplicate tab handles 20+ groups with collapse and per-group selection', async () => {
+  const groups = Array.from({ length: 20 }, (_, i) => ({
+    hash: `h-${i}`,
+    bytes: 500,
+    reclaimableBytes: 500,
+    items: [item(`g${i}-keep`, false), item(`g${i}-copy`, false)],
+  }));
+  const all = groups.flatMap(g => g.items);
+  const wrapper = await setup(false, all);
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === 'storage_scan_duplicates') {
+      return {
+        groups,
+        scannedFiles: all.length,
+        hashedFiles: all.length,
+        skippedFiles: 0,
+        duplicateFiles: 20,
+        reclaimableBytes: 10000,
+        cancelled: false,
+      };
+    }
+    if (cmd === 'storage_inventory') return { items: all, days: 30 };
+    return { accounts: [], matches: [], dir: '', totalErrors: 0 };
+  });
+
+  await press('nav[aria-label="视频管理"] button:nth-child(3)');
+  await click('开始检测重复视频');
+  expect(document.querySelectorAll('.dup-group')).toHaveLength(20);
+  expect(document.body.textContent).toContain('已选 20 个副本');
+
+  // 折叠第 1 组后，该组内行收起，其余 19 组仍展开
+  await press('button[aria-label="折叠第 1 组"]');
+  expect(document.querySelectorAll('.dup-row')).toHaveLength(38);
+  await press('button[aria-label="展开第 1 组"]');
+  expect(document.querySelectorAll('.dup-row')).toHaveLength(40);
+
+  // 点击“仅选本组副本”仅保留该组 1 个建议清理副本
+  const firstGroupPick = document.querySelector<HTMLButtonElement>('.dup-group .group-pick')!;
+  firstGroupPick.click();
+  await nextTick();
+  expect(document.body.textContent).toContain('已选 1 个副本');
+  wrapper.unmount();
+});
+
+test('match favorite cascades videos, unfavorite prompts when videos are starred, and match note saves', async () => {
+  const { default: MatchUnfavoriteDialog } = await import('../src/components/storage/MatchUnfavoriteDialog.vue');
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const storage = useStorageStore();
+  const sampleMatch = {
+    openID: account,
+    matches_id: matchId,
+    matches_time: Date.now(),
+    mode: 'competitive',
+    stats: { rounds_won: 13, rounds_lost: 7 },
+    map: { map_name: '日落之城' },
+    agent: { agent_name: 'Jett' },
+    videos: [
+      { video_id: 'v1', video_src: 'v1.mp4', video_type: '击杀集锦' },
+      { video_id: 'v2', video_src: 'v2.mp4', video_type: '五杀时刻' },
+    ],
+  } as unknown as MatchRecord;
+
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === 'storage_match_note') {
+      return { openid: account, matchId, favorite: false, note: String(args?.note ?? '') };
+    }
+    if (cmd === 'storage_match_favorite') {
+      const favorite = Boolean(args?.favorite);
+      const cascade = Boolean(args?.cascadeVideos);
+      return {
+        mark: { openid: account, matchId, favorite, note: '五排局' },
+        videosUpdated: cascade ? 2 : 0,
+        videosSkipped: 0,
+        updatedPaths: cascade ? ['v1.mp4', 'v2.mp4'] : [],
+      };
+    }
+    if (cmd === 'storage_marks') return { 'v1.mp4': { favorite: true }, 'v2.mp4': { favorite: true } };
+    if (cmd === 'storage_match_marks') return [];
+    return [];
+  });
+
+  // 1. 编辑并保存对局备注
+  storage.openMatchNote(sampleMatch);
+  const noteEditor = mount(NoteEditor, { global: { plugins: [pinia] }, attachTo: document.body });
+  await flushPromises();
+  const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
+  textarea.value = ' 五排局 ';
+  textarea.dispatchEvent(new Event('input'));
+  await nextTick();
+  await click('保存');
+  expect(invoke).toHaveBeenCalledWith('storage_match_note', { openid: account, matchId, note: '五排局' });
+  expect(storage.matchMarkOf(sampleMatch)?.note).toBe('五排局');
+  noteEditor.unmount();
+
+  // 2. 收藏对局：连带自动收藏局内视频
+  await storage.toggleMatchFavorite(sampleMatch);
+  expect(invoke).toHaveBeenCalledWith('storage_match_favorite', {
+    openid: account, matchId, favorite: true, cascadeVideos: true,
+  });
+  expect(storage.matchMarkOf(sampleMatch)?.favorite).toBe(true);
+  expect(storage.marks.get('v1.mp4')?.favorite).toBe(true);
+
+  // 3. 取消对局收藏时，因为局内有已收藏视频，应弹出轻确认弹窗
+  await storage.toggleMatchFavorite(sampleMatch);
+  expect(storage.unfavoriteMatchPrompt?.starredCount).toBe(2);
+  const unfavDialog = mount(MatchUnfavoriteDialog, { global: { plugins: [pinia] }, attachTo: document.body });
+  await flushPromises();
+  expect(document.body.textContent).toContain('一并取消局内视频收藏');
+  await click('仅取消对局收藏');
+  expect(invoke).toHaveBeenCalledWith('storage_match_favorite', {
+    openid: account, matchId, favorite: false, cascadeVideos: false,
+  });
+  expect(storage.matchMarkOf(sampleMatch)?.favorite).toBe(false);
+  expect(storage.marks.get('v1.mp4')?.favorite).toBe(true);
+  unfavDialog.unmount();
+});

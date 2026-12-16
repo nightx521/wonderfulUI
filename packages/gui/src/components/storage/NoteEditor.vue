@@ -4,15 +4,34 @@ import { useStorageStore } from '../../stores/storage.ts';
 import { invoke } from '../../tauri-adapter.ts';
 import { useDialogFocus } from '../../utils/dialog-focus.ts';
 import { ownsTopModalLayer } from '../../utils/modal-layer.ts';
+import { agentCn, mapCn } from '../../utils/filters.ts';
 
 const storage = useStorageStore();
-const { item, onSaved } = storage.editing!;
-const text = ref(item.note || '');
+const videoTarget = storage.editing;
+const matchTarget = storage.editingMatch;
+const initialNote = videoTarget
+  ? (videoTarget.item.note || '')
+  : (matchTarget ? (storage.matchMarkOf(matchTarget)?.note || '') : '');
+const text = ref(initialNote);
 const count = computed(() => Array.from(text.value).length);
 const saving = ref(false);
 const error = ref('');
 const dialog = ref<HTMLElement | null>(null);
-const { onDialogTab } = useDialogFocus(dialog, () => !!storage.editing, 'note');
+const { onDialogTab } = useDialogFocus(dialog, () => !!(storage.editing || storage.editingMatch), 'note');
+
+const title = computed(() => {
+  if (videoTarget) {
+    return `${videoTarget.item.note ? '编辑备注' : '添加备注'} · ${videoTarget.item.refs[0]?.kind ?? '视频'}`;
+  }
+  return initialNote ? '编辑对局备注' : '添加对局备注';
+});
+const subtitle = computed(() => {
+  if (videoTarget) return videoTarget.item.name;
+  if (matchTarget) return `${agentCn(matchTarget)} · ${mapCn(matchTarget)}`;
+  return '';
+});
+const placeholder = computed(() => videoTarget ? '写下关键词或想记住的瞬间…' : '记录这局的队友、翻盘或想记住的细节…');
+
 function onKeydown(event: KeyboardEvent) {
   if (!ownsTopModalLayer('note') || event.isComposing || event.key !== 'Escape') return;
   event.preventDefault();
@@ -28,20 +47,33 @@ onUnmounted(() => {
 });
 
 function close() {
-  if (!saving.value && ownsTopModalLayer('note')) storage.editing = null;
+  if (!saving.value && ownsTopModalLayer('note')) {
+    storage.editing = null;
+    storage.editingMatch = null;
+  }
 }
 async function save() {
   if (saving.value || count.value > 500) return;
   saving.value = true;
+  error.value = '';
   const note = text.value.trim();
-  const path = item.deletedAt ? null : (item.refs[0]?.path || null);
   try {
-    await invoke('storage_note', { id: item.id, note, ...(path ? { path } : {}) });
-    if (!item.deletedAt) storage.updateMarks([{ ...item, note }]);
-    onSaved?.(note);
-    storage.editing = null;
-  } catch { error.value = '未保存，请核对视频状态后重试。'; }
-  finally { saving.value = false; }
+    if (videoTarget) {
+      const { item, onSaved } = videoTarget;
+      const path = item.deletedAt ? null : (item.refs[0]?.path || null);
+      await invoke('storage_note', { id: item.id, note, ...(path ? { path } : {}) });
+      if (!item.deletedAt) storage.updateMarks([{ ...item, note }]);
+      onSaved?.(note);
+      storage.editing = null;
+    } else if (matchTarget) {
+      await storage.saveMatchNote(matchTarget, note);
+      storage.editingMatch = null;
+    }
+  } catch {
+    error.value = videoTarget ? '未保存，请核对视频状态后重试。' : '未保存，请刷新资料库后重试。';
+  } finally {
+    saving.value = false;
+  }
 }
 </script>
 
@@ -50,16 +82,16 @@ async function save() {
     <div class="video-note-backdrop" @mousedown.self="close">
       <form ref="dialog" role="dialog" aria-modal="true" aria-labelledby="note-title" tabindex="-1"
         @keydown.tab="onDialogTab" @submit.prevent="save">
-        <h2 id="note-title">{{ item.note ? '编辑备注' : '添加备注' }} · {{ item.refs[0]?.kind }}</h2>
-        <p :title="item.name">{{ item.name }}</p>
-        <textarea v-model="text" aria-label="视频备注" :disabled="saving" placeholder="写下关键词或想记住的瞬间…" rows="5"
+        <h2 id="note-title">{{ title }}</h2>
+        <p :title="subtitle">{{ subtitle }}</p>
+        <textarea v-model="text" :aria-label="videoTarget ? '视频备注' : '对局备注'" :disabled="saving" :placeholder="placeholder" rows="5"
           @keydown.ctrl.enter.prevent="save" />
         <div class="hint"><span>仅保存在本机 · Ctrl + Enter 保存</span><span :class="{ danger: count > 500 }">{{ count }} / 500</span></div>
         <p v-if="error" class="danger" role="alert">{{ error }}</p>
         <footer>
           <button type="button" :disabled="saving || !text" @click="text = ''">清空</button>
           <button type="button" class="video-note-close" :disabled="saving" @click="close">取消</button>
-          <button class="primary" :disabled="saving || count > 500">{{ !text.trim() && item.note ? '删除备注' : '保存' }}</button>
+          <button class="primary" :disabled="saving || count > 500">{{ !text.trim() && initialNote ? '删除备注' : '保存' }}</button>
         </footer>
       </form>
     </div>

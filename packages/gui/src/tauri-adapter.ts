@@ -259,6 +259,7 @@ function accountPayload() {
       matchCount: fullMatches.filter(m => m.openID === 'debug-openid-main').length,
       nick: 'DebugPlayer',
       tag: '0001',
+      formerNames: ['昔日旧名#9527'],
       customName: customNames.get('debug-openid-main') || undefined,
       achievements: [{ matchesId: 'debug-match-20260620-001', achvType: 'mvp', typeStr: 'MVP' }],
     },
@@ -279,6 +280,7 @@ function accountPayload() {
 
 // Browser demonstrations only. No filesystem or native storage is involved.
 let demoDays = 7;
+const demoMatchMarks = new Map<string, { openid: string; matchId: string; favorite: boolean; note: string }>();
 const demoItems = fullMatches.flatMap(m => m.videos.map(v => ({
   id: v.video_id, bytes: v.video_size, name: v.video_name, note: '', favorite: false, problem: null,
   deletedAt: 0, expiresAt: 0, purged: false,
@@ -391,12 +393,90 @@ async function mockInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     case 'storage_marks':
       return Object.fromEntries(demoItems.filter(i => !i.deletedAt && (i.favorite || i.note))
         .map(i => [i.refs[0]!.path, { favorite: i.favorite, note: i.note }])) as T;
+    case 'storage_match_marks':
+      return deepClone([...demoMatchMarks.values()].filter(v => v.favorite || v.note)) as T;
+    case 'storage_match_note': {
+      const openid = String(args?.openid ?? '');
+      const matchId = String(args?.matchId ?? '');
+      const note = String(args?.note ?? '').trim();
+      const key = `${openid}\0${matchId}`;
+      const prev = demoMatchMarks.get(key) ?? { openid, matchId, favorite: false, note: '' };
+      const next = { ...prev, note };
+      if (!next.favorite && !next.note) demoMatchMarks.delete(key);
+      else demoMatchMarks.set(key, next);
+      return deepClone(next) as T;
+    }
+    case 'storage_match_favorite': {
+      const openid = String(args?.openid ?? '');
+      const matchId = String(args?.matchId ?? '');
+      const favorite = Boolean(args?.favorite);
+      const cascade = Boolean(args?.cascadeVideos);
+      const key = `${openid}\0${matchId}`;
+      const prev = demoMatchMarks.get(key) ?? { openid, matchId, favorite: false, note: '' };
+      const next = { ...prev, favorite };
+      if (!next.favorite && !next.note) demoMatchMarks.delete(key);
+      else demoMatchMarks.set(key, next);
+      const updatedPaths: string[] = [];
+      if (cascade) {
+        for (const item of demoItems) {
+          if (item.purged || item.deletedAt || item.problem) continue;
+          if (!item.refs.some(r => r.account === openid && r.matchId === matchId)) continue;
+          if (favorite || item.favorite) {
+            item.favorite = favorite;
+            if (item.refs[0]?.path) updatedPaths.push(item.refs[0].path);
+          }
+        }
+      }
+      return deepClone({
+        mark: next,
+        videosUpdated: updatedPaths.length,
+        videosSkipped: 0,
+        updatedPaths,
+      }) as T;
+    }
     case 'storage_inventory':
       return deepClone({ items: demoItems.filter(i => !i.purged), days: demoDays }) as T;
     case 'storage_cancel': return undefined as T;
     case 'storage_cancel_duplicates': return undefined as T;
     case 'storage_scan_duplicates': {
       const active = demoItems.filter(i => !i.purged && !i.deletedAt && !i.problem);
+      const requestedGroups = typeof window !== 'undefined'
+        ? Number(new URLSearchParams(window.location.search).get('dupGroups') || 0)
+        : 0;
+      if (requestedGroups >= 2 && active.length >= 2) {
+        const groups = Array.from({ length: requestedGroups }, (_, idx) => {
+          const base = active[idx % active.length]!;
+          const size = (40 + (idx % 12) * 15) * 1024 * 1024;
+          const makeCopy = (copyIndex: number) => ({
+            ...deepClone(base),
+            id: `demo-dup-g${idx}-c${copyIndex}`,
+            name: `group_${String(idx + 1).padStart(2, '0')}_copy_${copyIndex + 1}.mp4`,
+            bytes: size,
+            favorite: false,
+            note: copyIndex === 0 && idx % 3 === 0 ? `第 ${idx + 1} 组保留备注` : '',
+            refs: [{
+              ...deepClone(base.refs[0]!),
+              videoId: `demo-dup-v-${idx}-${copyIndex}`,
+              path: `D:\\WonderfulUIDebug\\DupGroup_${String(idx + 1).padStart(2, '0')}\\clip_${copyIndex + 1}.mp4`,
+            }],
+          });
+          return {
+            hash: `demo-dup-hash-${idx}`,
+            bytes: size,
+            reclaimableBytes: size,
+            items: [makeCopy(0), makeCopy(1)],
+          };
+        });
+        return deepClone({
+          groups,
+          scannedFiles: requestedGroups * 2 + 10,
+          hashedFiles: requestedGroups * 2,
+          skippedFiles: 1,
+          duplicateFiles: requestedGroups,
+          reclaimableBytes: groups.reduce((n, g) => n + g.reclaimableBytes, 0),
+          cancelled: false,
+        }) as T;
+      }
       const pair = active.slice(0, 2);
       const groups = pair.length === 2
         ? [{

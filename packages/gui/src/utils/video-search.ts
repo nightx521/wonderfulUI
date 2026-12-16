@@ -1,10 +1,12 @@
 import type { MatchRecord } from '@wonderful-ui/parser';
 import { agentCn, mapCn, modeCn } from './filters.ts';
 import { lookupGameModeAsset } from './valorant-assets.ts';
+import { matchMarkKey } from './storage.ts';
 
 export interface SearchContext {
-  accounts: Map<string, { nick?: string; tag?: string; customName?: string }>;
+  accounts: Map<string, { nick?: string; tag?: string; customName?: string; formerNames?: string[] }>;
   marks: Map<string, { note?: string }>;
+  matchMarks?: Map<string, { favorite?: boolean; note?: string }>;
 }
 export interface SearchHit {
   reason: string;
@@ -20,7 +22,13 @@ function fieldHit(fields: Field[], term: string, videoScope = false): string {
     if (typeof text !== 'string' || !text) continue;
     const value = text.toLowerCase();
     if (!videoScope && term.startsWith('#')) {
-      if (label !== '标签' || value !== term) continue;
+      if (label === '标签') {
+        if (value !== term) continue;
+      } else if (label === '对局备注') {
+        if (!value.includes(term)) continue;
+      } else {
+        continue;
+      }
     } else if (label === '对局编号') {
       if (!value.startsWith(term)) continue;
     } else if (!value.includes(term)) continue;
@@ -37,12 +45,31 @@ function matchFields(m: MatchRecord, ctx?: SearchContext): Field[] {
   const tag = a?.tag ? '#' + String(a.tag).replace(/^#/, '') : '';
   const original = (m as MatchRecord & { source_match_id?: string }).source_match_id;
   const id = m.matches_id.startsWith('history:') ? original : m.matches_id;
-  return [
-    ['标签', tag], ['账户', a?.customName], ['账户', a?.nick && a.nick + tag],
-    ['英雄', agentCn(m)], ['英雄', m.agent?.agent_name],
-    ['地图', mapCn(m)], ['模式', modeCn(m)], ['模式', lookupGameModeAsset(m)?.en],
-    ['对局编号', id],
+  const matchNote = ctx?.matchMarks?.get(matchMarkKey(m))?.note;
+  const fields: Field[] = [
+    ['标签', tag],
+    ['账户', a?.customName],
+    ['账户', a?.nick && a.nick + tag],
   ];
+  // 纳入账户曾用名及其历史 #标签，方便按改名前昵称或旧编号找回历史对局
+  for (const former of a?.formerNames ?? []) {
+    if (!former) continue;
+    const hashAt = former.lastIndexOf('#');
+    if (hashAt >= 0 && hashAt + 1 < former.length) {
+      fields.push(['标签', '#' + former.slice(hashAt + 1)]);
+    }
+    fields.push(['曾用名', former]);
+  }
+  fields.push(
+    ['对局备注', matchNote],
+    ['英雄', agentCn(m)],
+    ['英雄', m.agent?.agent_name],
+    ['地图', mapCn(m)],
+    ['模式', modeCn(m)],
+    ['模式', lookupGameModeAsset(m)?.en],
+    ['对局编号', id],
+  );
+  return fields;
 }
 
 export function searchMatch(m: MatchRecord, terms: string[], ctx?: SearchContext, only?: {

@@ -67,7 +67,8 @@ export function useAppShortcuts(): void {
       return true;
     }
     if (update.modalOpen && (update.status === 'downloading' || update.status === 'installing')) return true;
-    const noteOpen = !!storage.editing || document.querySelector('.video-note-backdrop') !== null;
+    const noteOpen = !!storage.editing || !!storage.editingMatch || !!storage.unfavoriteMatchPrompt
+      || document.querySelector('.video-note-backdrop') !== null;
     const storageOpen = !!storage.request || document.querySelector('.storage-backdrop') !== null;
     const layer = nextCloseableLayer({
       updateCloseable: update.modalOpen && (update.status === 'available' || update.status === 'error'),
@@ -86,8 +87,13 @@ export function useAppShortcuts(): void {
       const selector = layer === 'note' ? 'button.video-note-close' : 'button.storage-manager-close';
       const btn = document.querySelector<HTMLButtonElement>(selector);
       if (btn?.disabled) return true;
-      if (layer === 'note') storage.editing = null;
-      else storage.request = null;
+      if (layer === 'note') {
+        storage.editing = null;
+        storage.editingMatch = null;
+        storage.unfavoriteMatchPrompt = null;
+      } else {
+        storage.request = null;
+      }
       return true;
     }
     // Fallbacks if the button is not mounted yet
@@ -144,6 +150,8 @@ export function useAppShortcuts(): void {
       return;
     }
     const overlayActive = !!storage.editing
+      || !!storage.editingMatch
+      || !!storage.unfavoriteMatchPrompt
       || !!storage.request
       || document.querySelector('.video-note-backdrop, .storage-backdrop') !== null;
     if (overlayActive && (action === 'open-settings' || action === 'refresh-library')) {

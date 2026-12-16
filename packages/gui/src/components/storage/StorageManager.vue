@@ -20,7 +20,7 @@ import StorageClip from './StorageClip.vue';
 import {
   cleared, emptyFilter, filterItems, inScope, recommendedDuplicateSelection, reconcileDuplicateReport,
   recordKey, refKey, sortItems, storageRows, totalSize, unprotectedDuplicateGroups,
-  type DupProgress, type DuplicateScanReport, type Inventory, type Order, type StorageAction,
+  type DupProgress, type DuplicateGroup, type DuplicateScanReport, type Inventory, type Order, type StorageAction,
   type StorageItem, type StorageReport, type StorageTab, type VideoRef,
 } from '../../utils/storage.ts';
 
@@ -94,7 +94,10 @@ const rows = computed(() => {
     if (!terms.length) return true;
     return item.refs.every(r => {
       const m = library.value.get(refKey(r));
-      if (!m) return searchDetached(terms, [item.note || '', item.name, r.kind, r.map || '', accountName(r)]);
+      if (!m) {
+        const former = filterStore.context.accounts.get(r.account)?.formerNames ?? [];
+        return searchDetached(terms, [item.note || '', item.name, r.kind, r.map || '', accountName(r), ...former]);
+      }
       const video = m.videos.find(v => v.video_id === r.videoId && v.video_src === r.path);
       return !!searchMatch(m, terms, filterStore.context, {
         path: r.path, note: item.note, kind: r.kind, name: video?.video_name || item.name,
@@ -194,6 +197,9 @@ function cancelDuplicateScan() {
 function applySuggestedDuplicates() {
   if (!dupReport.value) return;
   dupSelected.value = recommendedDuplicateSelection(dupReport.value.groups);
+}
+function selectDuplicateGroup(group: DuplicateGroup) {
+  dupSelected.value = recommendedDuplicateSelection([group]);
 }
 function updateStars(ids: Set<string>, value: boolean) {
   snapshot.value = { ...snapshot.value, items: snapshot.value.items.map(i =>
@@ -560,6 +566,7 @@ onUnmounted(() => {
               @scan="scanDuplicates"
               @cancel="cancelDuplicateScan"
               @select="selectDup"
+              @select-group="selectDuplicateGroup"
               @apply-suggested="applySuggestedDuplicates"
               @clear-selection="dupSelected = new Set()"
               @star="item => setStars([item], !item.favorite)"

@@ -43,6 +43,19 @@ export const DAY = 86_400_000;
 export const matchKey = (owner: string, game: string) => JSON.stringify([owner, game]);
 export const refKey = (v: VideoRef) => matchKey(v.account, v.matchId);
 export const recordKey = (m: MatchRecord) => matchKey(m.openID, m.matches_id);
+export function sourceMatchId(m: MatchRecord): string {
+  const src = (m as MatchRecord & { source_match_id?: string }).source_match_id;
+  return m.matches_id.startsWith('history:') && src ? src : m.matches_id;
+}
+export const matchMarkKey = (m: MatchRecord) => matchKey(m.openID, sourceMatchId(m));
+export interface MatchMark { favorite: boolean; note: string }
+export interface MatchMarkEntry { openid: string; matchId: string; favorite: boolean; note: string }
+export interface MatchFavoriteReport {
+  mark: MatchMarkEntry;
+  videosUpdated: number;
+  videosSkipped: number;
+  updatedPaths: string[];
+}
 export const cleared = (m: MatchRecord) => (m as MatchRecord & { wui_cleared?: boolean }).wui_cleared === true;
 export const totalSize = (items: StorageItem[]) => items.reduce((n, item) => n + item.bytes, 0);
 

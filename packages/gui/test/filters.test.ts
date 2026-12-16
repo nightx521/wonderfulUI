@@ -580,4 +580,39 @@ describe('search uses visible labels, exact tags and literal per-video terms', (
     expect(missingHit?.paths?.has('')).toBe(false);
     expect(missingHit?.paths?.size).toBe(0);
   });
+
+  test('former account names, former tags, match notes and matchMarks filter work together', async () => {
+    const { searchMatch, keywords } = await import('../src/utils/video-search.ts');
+    const { matchMarkKey } = await import('../src/utils/storage.ts');
+    const { matchMarkFacetCounts } = await import('../src/utils/filter-engine.ts');
+    const { sanitizePersistedFilters, activeFilterSummary } = await import('../src/utils/filters.ts');
+
+    const richCtx = {
+      accounts: new Map([[openID, { nick, tag, customName: '测试账户', formerNames: ['旧时风雪#77889'] }]]),
+      marks: ctx.marks,
+      matchMarks: new Map([[matchMarkKey(m), { favorite: true, note: '五排晋级赛 #逆转' }]]),
+    };
+
+    // 搜索曾用名昵称、完整曾用名与精确旧 #标签
+    expect(applyFilters([m], { ...EMPTY_FILTERS, query: '旧时风雪' }, richCtx)).toEqual([m]);
+    expect(applyFilters([m], { ...EMPTY_FILTERS, query: '旧时风雪#77889' }, richCtx)).toEqual([m]);
+    expect(applyFilters([m], { ...EMPTY_FILTERS, query: '#77889' }, richCtx)).toEqual([m]);
+    expect(applyFilters([m], { ...EMPTY_FILTERS, query: '#7788' }, richCtx)).toEqual([]);
+    expect(searchMatch(m, keywords('旧时风雪'), richCtx)?.reason).toContain('曾用名');
+
+    // 搜索对局备注（含 # 关键词）
+    expect(applyFilters([m], { ...EMPTY_FILTERS, query: '五排晋级赛' }, richCtx)).toEqual([m]);
+    expect(applyFilters([m], { ...EMPTY_FILTERS, query: '#逆转' }, richCtx)).toEqual([m]);
+    expect(searchMatch(m, keywords('晋级赛'), richCtx)?.reason).toContain('对局备注');
+
+    // 对局标记筛选与分面计数、摘要、持久化清理
+    const mOther = mkMatch({ openID, matches_id: crypto.randomUUID() });
+    const favOnly = applyFilters([m, mOther], { ...EMPTY_FILTERS, matchMarks: ['favorite'] }, richCtx);
+    expect(favOnly).toEqual([m]);
+    const counts = matchMarkFacetCounts([m, mOther], EMPTY_FILTERS, richCtx);
+    expect(counts.get('favorite')).toBe(1);
+    expect(counts.get('noted')).toBe(1);
+    expect(activeFilterSummary({ ...EMPTY_FILTERS, matchMarks: ['favorite', 'noted'] })).toContain('已收藏对局');
+    expect(sanitizePersistedFilters({ matchMarks: ['favorite', 'invalid', 'favorite'] }).matchMarks).toEqual(['favorite']);
+  });
 });

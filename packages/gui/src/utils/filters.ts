@@ -159,6 +159,7 @@ export interface FilterState {
   achievements: ('mvp' | 'svp' | 'other')[];
   videoTypes: string[];
   sources: string[];
+  matchMarks?: ('favorite' | 'noted')[];
   kills: [number | null, number | null];
   deaths: [number | null, number | null];
   assists: [number | null, number | null];
@@ -187,6 +188,7 @@ export const EMPTY_FILTERS: FilterState = {
   achievements: [],
   videoTypes: [],
   sources: [],
+  matchMarks: [],
   kills: emptyRange(),
   deaths: emptyRange(),
   assists: emptyRange(),
@@ -304,6 +306,7 @@ export function fmtRangeLabel(key: string, lo: number | null, hi: number | null)
 export function activeFilterCount(fs: FilterState): number {
   let n = 0;
   for (const key of CATEGORY_KEYS) { n += fs[key].length; }
+  if (fs.matchMarks?.length) n += fs.matchMarks.length;
   for (const key of RANGE_KEYS) {
     const [lo, hi] = fs[key];
     if (lo !== null || hi !== null) n += 1;
@@ -320,6 +323,10 @@ export function activeFilterSummary(fs: FilterState): string {
       : key === 'achievements' ? { mvp: 'MVP', svp: 'SVP', other: '其他' }
       : key === 'roomTypes' ? { custom: '自定义', 'non-custom': '非自定义' } : undefined;
     if (fs[key].length) parts.push(...(key === 'sources' ? fs.sources.map(id => id === 'local' ? '本机' : '导入设备') : fs[key].map(value => labels?.[value] ?? value)));
+  }
+  if (fs.matchMarks?.length) {
+    const markLabels: Record<string, string> = { favorite: '已收藏对局', noted: '有对局备注' };
+    parts.push(...fs.matchMarks.map(value => markLabels[value] ?? value));
   }
   for (const key of RANGE_KEYS) {
     const [lo, hi] = fs[key];
@@ -350,6 +357,7 @@ const LS_OPEN = 'wui:filters.open';
 function freshEmptyFilters(): FilterState {
   const filters = { ...EMPTY_FILTERS };
   for (const key of CATEGORY_KEYS) filters[key] = [];
+  filters.matchMarks = [];
   for (const key of RANGE_KEYS) filters[key] = emptyRange();
   return filters;
 }
@@ -405,6 +413,10 @@ export function sanitizePersistedFilters(value: unknown): FilterState {
     let hi = persistedFiniteNumber(raw[1]);
     if (lo !== null && hi !== null && lo > hi) [lo, hi] = [hi, lo];
     filters[key] = [lo, hi];
+  }
+  if (Array.isArray(source.matchMarks)) {
+    filters.matchMarks = [...new Set(source.matchMarks
+      .filter((item): item is 'favorite' | 'noted' => item === 'favorite' || item === 'noted'))];
   }
   if (typeof source.query === 'string') filters.query = source.query;
   return filters;
