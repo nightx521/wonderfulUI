@@ -18,8 +18,10 @@ remain observable when settings are closed. A different PC address or cleared
 browser data can require pairing again.
 
 TopBar matches contiguous, case-insensitive terms separated by whitespace.
-All terms must match. Match IDs use original prefixes only and a leading # requires
-the full tag. Never search raw map paths or generated history IDs. Video-specific
+All terms must match. Account former names (and their historical `#tag` suffixes)
+and match notes participate alongside current names and video fields. Match IDs
+use original prefixes only and a leading # requires the full tag (or matches `#`
+words inside match/video notes). Never search raw map paths or generated history IDs. Video-specific
 terms must match one clip. Keep the current result selected when possible, replace
 a filtered-out detail with the first hit and clear detail for empty results.
 Hand matching paths to batch management alongside its existing match scope.
@@ -868,10 +870,16 @@ reduced motion. The note dialog takes precedence over preview shortcuts and list
 to Escape globally when topmost. `Ctrl+W` closes `note` and `storage` in modal
 z-order without dismissing an active busy/saving mutation; `Ctrl+F` focuses the
 storage search input when open, while `F5`/`Ctrl+R`/`Ctrl+,` are suppressed behind
-storage/note overlays. The Duplicates tab scans registered local copies on demand
-with progress/cancellation, defaults to keeping the first ranked item per group while
-skipping favorites, warns if all eligible items in a group are selected, and routes
-cleanup through the standard review and recycle-bin flow. Show full
+storage/note overlays. The Duplicates tab renders groups in a standard vertical block scroll container
+(never a CSS Grid with `overflow: hidden` children) so 20+ groups never collapse;
+it supports per-group collapse and single-group selection, scans registered local
+copies on demand with progress/cancellation, defaults to keeping the first ranked
+item per group while skipping favorites, warns if all eligible items in a group are
+selected, and routes cleanup through the standard review and recycle-bin flow.
+Match-level favorites and notes live in `match_marks`: starring a match cascades to
+its available videos, unstarring a match with starred videos prompts to keep or
+cascade video unfavorite, and the filter rail exposes a `matchMarks` section for
+desktop-only filtering. Show full
 paths and all linked records at review. Escape dismisses an open filter before
 closing the dialog. Keep accessible names for icon-only actions.
 

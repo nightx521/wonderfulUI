@@ -272,11 +272,15 @@ bun run build
 上运行发布验证、NSIS 构建和安装包发布。macOS 的浏览器、类型、单测或
 Vite 证据不能替代这些 Windows 行为验证。
 
-## 本地视频管理（1.3.0-beta.4）
+## 本地视频管理（1.3.0-beta.5）
 
-- `library/storage` 在 schema 11 上幂等添加 `video_trash`、`video_favorites`、`video_notes`，
-  `schema_is_current` 同步核验三张表，避免旧预览版升级跳过建表。无需重扫，扫描不会清除这些表。
-  旧版本可能丢失回收状态或备注，回退前先还原文件。
+- `library/storage` 在 schema 11 上幂等添加 `video_trash`、`video_favorites`、`video_notes`、
+  `match_marks`，`schema_is_current` 同步核验全部 18 张表，避免旧预览版升级跳过建表。无需重扫，
+  扫描不会清除这些表。旧版本可能丢失回收状态或备注，回退前先还原文件。
+- 对局标记（`storage_match_marks` / `storage_match_note` / `storage_match_favorite`）以
+  `(openid, source_match_id)` 稳定绑定本机与历史合并对局，仅存于应用自有 SQLite，不写回
+  ACLOS 且不暴露给手机只读视图。收藏对局自动连带收藏局内可用视频；取消收藏对局并选择一并取消
+  局内视频收藏时，会跳过仍被其他已收藏对局共用的视频文件。
 - 桌面 `storage_marks` 按登记路径解析目录联接，读取路径对应的备注和收藏，无需逐个打开媒体。
   主页单条收藏与备注使用单路径定向命令（`storage_item_by_path` / `storage_toggle_favorite`）及
   带可选路径的 `storage_note`，仅核对目标物理文件及其同名别名引用，不触发全库磁盘扫描。
