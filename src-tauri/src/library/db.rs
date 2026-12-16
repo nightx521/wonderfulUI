@@ -106,8 +106,8 @@ fn schema_is_current(conn: &Connection) -> Result<bool> {
     if version != Some(CURRENT_SCHEMA_VERSION) {
         return Ok(false);
     }
-    let tables: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta','sources','scrape_jobs','accounts','account_preferences','snapshot_achievements','matches','videos','events','assets','history_devices','history_accounts','history_matches','history_videos','video_trash','video_favorites','video_notes')", [], |row| row.get(0))?;
-    if tables != 17 || !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignored_record_warnings')",[],|r|r.get::<_,bool>(0))? {
+    let tables: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta','sources','scrape_jobs','accounts','account_preferences','snapshot_achievements','matches','videos','events','assets','history_devices','history_accounts','history_matches','history_videos','video_trash','video_favorites','video_notes','match_marks')", [], |row| row.get(0))?;
+    if tables != 18 || !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignored_record_warnings')",[],|r|r.get::<_,bool>(0))? {
         return Ok(false);
     }
     for column in [
@@ -145,6 +145,13 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_trash_expiry ON video_trash(state, expires_at);
         CREATE TABLE IF NOT EXISTS video_favorites (file_key TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS video_notes (file_key TEXT PRIMARY KEY, note TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS match_marks (
+            openid TEXT NOT NULL,
+            match_id TEXT NOT NULL,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(openid, match_id)
+        );
         CREATE TABLE IF NOT EXISTS history_devices (
             id TEXT PRIMARY KEY, label TEXT NOT NULL, source_bytes INTEGER NOT NULL,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -908,6 +915,42 @@ mod tests {
         assert_eq!(note_count, 0);
 
         // 迁移完成后再次打开不得重复写盘
+        let changes_before = conn.total_changes();
+        configure_library_connection(&conn, std::path::Path::new(":memory:"))
+            .expect("second reopen is no-op");
+        assert_eq!(conn.total_changes(), changes_before);
+    }
+
+    #[test]
+    fn upgrade_from_beta4_without_match_marks_triggers_migration() {
+        let conn = open_memory_for_test().expect("memory db opens");
+        configure_library_connection(&conn, std::path::Path::new(":memory:"))
+            .expect("initial setup succeeds");
+        conn.execute(
+            "INSERT INTO video_notes(file_key, note) VALUES('existing-note', '保留备注')",
+            [],
+        )
+        .expect("seed existing note");
+        // 模拟 1.3.0-beta.4 升级：schema 11 已有 video_notes，但缺少 beta.5 新增的 match_marks 表
+        conn.execute_batch("DROP TABLE match_marks;")
+            .expect("drop match_marks to simulate beta.4");
+        assert!(
+            !schema_is_current(&conn).expect("schema check succeeds"),
+            "missing match_marks must invalidate schema_is_current"
+        );
+
+        configure_library_connection(&conn, std::path::Path::new(":memory:"))
+            .expect("reopen migrates missing match_marks");
+        assert!(schema_is_current(&conn).expect("schema becomes current"));
+        let note: String = conn
+            .query_row("SELECT note FROM video_notes WHERE file_key='existing-note'", [], |r| r.get(0))
+            .expect("existing notes preserved");
+        assert_eq!(note, "保留备注");
+        let mark_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM match_marks", [], |r| r.get(0))
+            .expect("match_marks exists");
+        assert_eq!(mark_count, 0);
+
         let changes_before = conn.total_changes();
         configure_library_connection(&conn, std::path::Path::new(":memory:"))
             .expect("second reopen is no-op");

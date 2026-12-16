@@ -164,6 +164,215 @@ pub struct VideoMark {
     note: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchMarkEntry {
+    openid: String,
+    match_id: String,
+    favorite: bool,
+    note: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchFavoriteReport {
+    mark: MatchMarkEntry,
+    videos_updated: usize,
+    videos_skipped: usize,
+    updated_paths: Vec<String>,
+}
+
+/// 读取全部非空的对局收藏与对局备注（纯 SQLite 查询，不访问视频磁盘）。
+fn match_marks(conn: &Connection) -> Result<Vec<MatchMarkEntry>> {
+    let mut stmt = conn
+        .prepare("SELECT openid, match_id, favorite, note FROM match_marks WHERE favorite != 0 OR note <> ''")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(MatchMarkEntry {
+                openid: r.get(0)?,
+                match_id: r.get(1)?,
+                favorite: r.get::<_, i64>(2)? != 0,
+                note: r.get(3)?,
+            })
+        })
+        .map_err(db_err)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
+}
+
+fn upsert_match_mark(
+    conn: &Connection,
+    openid: &str,
+    source_match_id: &str,
+    favorite: bool,
+    note: &str,
+) -> Result<MatchMarkEntry> {
+    if !favorite && note.is_empty() {
+        conn.execute(
+            "DELETE FROM match_marks WHERE openid=?1 AND match_id=?2",
+            params![openid, source_match_id],
+        )
+        .map_err(db_err)?;
+    } else {
+        conn.execute(
+            "INSERT INTO match_marks(openid, match_id, favorite, note) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(openid, match_id) DO UPDATE SET favorite=excluded.favorite, note=excluded.note",
+            params![openid, source_match_id, i64::from(favorite), note],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(MatchMarkEntry {
+        openid: openid.to_owned(),
+        match_id: source_match_id.to_owned(),
+        favorite,
+        note: note.to_owned(),
+    })
+}
+
+fn read_match_mark(conn: &Connection, openid: &str, source_match_id: &str) -> Result<(bool, String)> {
+    conn.query_row(
+        "SELECT favorite, note FROM match_marks WHERE openid=?1 AND match_id=?2",
+        params![openid, source_match_id],
+        |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .map_err(db_err)
+    .map(|v| v.unwrap_or((false, String::new())))
+}
+
+/// 编辑或清空单场对局的备注（最多 500 字），按账户与原始对局编号稳定保存。
+fn edit_match_note(conn: &Connection, openid: &str, match_id: &str, note: &str) -> Result<MatchMarkEntry> {
+    let note = note.trim();
+    if note.chars().count() > 500 {
+        return Err("备注不能超过 500 字".into());
+    }
+    let record = db::load_match_rounds(conn, openid, match_id)
+        .map_err(|_| "未找到对应对局，请刷新资料库后重试".to_string())?;
+    let source_id = source(&record).to_owned();
+    let (favorite, _) = read_match_mark(conn, &record.open_id, &source_id)?;
+    upsert_match_mark(conn, &record.open_id, &source_id, favorite, note)
+}
+
+/// 切换对局收藏状态；收藏时可连带自动收藏局内全部可用视频，取消时可选仅取消对局或一并取消局内视频收藏。
+fn set_match_favorite(
+    conn: &Connection,
+    openid: &str,
+    match_id: &str,
+    favorite: bool,
+    cascade_videos: bool,
+) -> Result<MatchFavoriteReport> {
+    let record = db::load_match_rounds(conn, openid, match_id)
+        .map_err(|_| "未找到对应对局，请刷新资料库后重试".to_string())?;
+    let source_id = source(&record).to_owned();
+    let (_, existing_note) = read_match_mark(conn, &record.open_id, &source_id)?;
+
+    // 若取消收藏且连带取消局内视频收藏，先读取仍处于对局收藏状态的其他对局集合，保护共用视频文件不被误取消
+    let other_starred_matches: HashSet<(String, String)> = if !favorite && cascade_videos {
+        conn.prepare("SELECT openid, match_id FROM match_marks WHERE favorite != 0")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(db_err)?
+            .into_iter()
+            .filter(|(o, m)| !(o == &record.open_id && m == &source_id))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let mut videos_updated = 0usize;
+    let mut videos_skipped = 0usize;
+    let mut updated_paths = Vec::new();
+    let mut processed_keys = HashSet::new();
+
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let mark = upsert_match_mark(&tx, &record.open_id, &source_id, favorite, &existing_note)?;
+
+    if cascade_videos {
+        for v in &record.videos {
+            if v.video_src.is_empty() {
+                if favorite {
+                    videos_skipped += 1;
+                }
+                continue;
+            }
+            let raw_path = Path::new(&v.video_src);
+            let resolved = files::resolve(raw_path);
+            let physical = match resolved {
+                Ok(ref p) => p.clone(),
+                Err(_) => {
+                    if favorite {
+                        videos_skipped += 1;
+                    }
+                    continue;
+                }
+            };
+            let path_key = sha256_hex(&key(&physical.to_string_lossy()));
+            if !processed_keys.insert(path_key.clone()) {
+                continue;
+            }
+
+            if favorite {
+                if v.video_is_processing == Some(true)
+                    || !db::is_library_video_path(&tx, &v.video_src).map_err(db_err)?
+                    || files::checked(&physical, false, None).is_err()
+                {
+                    videos_skipped += 1;
+                    continue;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO video_favorites(file_key) VALUES(?1)",
+                    [&path_key],
+                )
+                .map_err(db_err)?;
+                videos_updated += 1;
+                updated_paths.push(v.video_src.clone());
+            } else {
+                let is_starred: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM video_favorites WHERE file_key=?1)",
+                        [&path_key],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?;
+                if !is_starred {
+                    continue;
+                }
+                // 如果同一物理文件也被另一场已收藏对局引用，则保留其收藏保护
+                let protected_by_other = if other_starred_matches.is_empty() {
+                    false
+                } else {
+                    active_for_path(&tx, &v.video_src)?
+                        .map(|e| {
+                            e.item
+                                .refs
+                                .iter()
+                                .any(|r| other_starred_matches.contains(&(r.account.clone(), r.source.clone())))
+                        })
+                        .unwrap_or(false)
+                };
+                if protected_by_other {
+                    videos_skipped += 1;
+                    continue;
+                }
+                tx.execute("DELETE FROM video_favorites WHERE file_key=?1", [&path_key])
+                    .map_err(db_err)?;
+                videos_updated += 1;
+                updated_paths.push(v.video_src.clone());
+            }
+        }
+    }
+
+    tx.commit().map_err(db_err)?;
+    Ok(MatchFavoriteReport {
+        mark,
+        videos_updated,
+        videos_skipped,
+        updated_paths,
+    })
+}
+
 // Home only needs metadata. Resolve directory aliases without opening each
 // recording or loading the full match JSON a second time.
 fn marks(conn: &Connection) -> Result<HashMap<String, VideoMark>> {

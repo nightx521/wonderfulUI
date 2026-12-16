@@ -574,3 +574,85 @@ fn duplicate_scan_detects_exact_copies_and_ranks_keep_candidates() {
     assert_eq!(after.groups[0].items[0].name, "small_b.mp4");
     assert!(big_b.exists());
 }
+
+#[test]
+fn match_marks_note_favorite_cascade_and_shared_protection() {
+    let f = Fixture::new();
+    let clip2 = f.root.join("clip2.mp4");
+    let missing = f.root.join("missing.mp4");
+    fs::write(&clip2, b"second clip").unwrap();
+
+    // 对局 2 包含 f.path（与对局 1 共用）、clip2（正常）和 missing（缺失文件）
+    let game2 = Uuid::new_v4().to_string();
+    let json2 = serde_json::json!({
+        "matches_id": game2, "openID": f.account, "matches_time": 50,
+        "map": {"map_name": "日落之城"},
+        "videos": [
+            {"video_id": "v-shared", "video_type": "击杀集锦", "video_src": f.path},
+            {"video_id": "v-clip2", "video_type": "五杀时刻", "video_src": clip2},
+            {"video_id": "v-missing", "video_type": "三杀时刻", "video_src": missing}
+        ]
+    });
+    f.conn
+        .execute(
+            "INSERT INTO matches(id,source_id,source_match_id,openid,matches_time,stats_json,raw_json,last_seen_at) VALUES(?1,'s',?1,?2,50,'{}',?3,1)",
+            params![game2, f.account, json2.to_string()],
+        )
+        .unwrap();
+    f.conn
+        .execute(
+            "INSERT INTO videos(id,match_id,source_id,source_video_id,path,last_seen_at) VALUES('v-shared',?1,'s','v-shared',?2,1),('v-clip2',?1,'s','v-clip2',?3,1),('v-missing',?1,'s','v-missing',?4,1)",
+            params![game2, f.path.to_string_lossy(), clip2.to_string_lossy(), missing.to_string_lossy()],
+        )
+        .unwrap();
+
+    // 1. 对局备注长度校验与正常保存
+    assert!(edit_match_note(&f.conn, &f.account, &game2, &"字".repeat(501)).is_err());
+    assert!(edit_match_note(&f.conn, &f.account, "unknown-match", "hi").is_err());
+    let saved_note = edit_match_note(&f.conn, &f.account, &game2, "  五排翻盘局 #高光  ").unwrap();
+    assert_eq!(saved_note.note, "五排翻盘局 #高光");
+    assert!(!saved_note.favorite);
+
+    // 2. 收藏对局 2：自动收藏 2 个可用视频，跳过 1 个缺失视频，保留已有对局备注
+    let fav_report = set_match_favorite(&f.conn, &f.account, &game2, true, true).unwrap();
+    assert!(fav_report.mark.favorite);
+    assert_eq!(fav_report.mark.note, "五排翻盘局 #高光");
+    assert_eq!(fav_report.videos_updated, 2);
+    assert_eq!(fav_report.videos_skipped, 1);
+    let m_after_fav = marks(&f.conn).unwrap();
+    assert!(m_after_fav[f.path.to_str().unwrap()].favorite);
+    assert!(m_after_fav[clip2.to_str().unwrap()].favorite);
+
+    // 3. 允许在已收藏对局里单独取消某条视频收藏，且保持对局收藏不变
+    toggle_favorite(&f.conn, clip2.to_str().unwrap(), false).unwrap();
+    let all_mm = match_marks(&f.conn).unwrap();
+    assert_eq!(all_mm.len(), 1);
+    assert!(all_mm[0].favorite);
+    toggle_favorite(&f.conn, clip2.to_str().unwrap(), true).unwrap();
+
+    // 4. 同时收藏对局 1（与对局 2 共用 f.path）
+    set_match_favorite(&f.conn, &f.account, &f.game, true, true).unwrap();
+
+    // 5. 取消收藏对局 2 且选择“仅取消对局收藏”：两个视频均保留收藏
+    let only_match = set_match_favorite(&f.conn, &f.account, &game2, false, false).unwrap();
+    assert!(!only_match.mark.favorite);
+    assert_eq!(only_match.videos_updated, 0);
+    assert!(marks(&f.conn).unwrap()[clip2.to_str().unwrap()].favorite);
+
+    // 6. 重新收藏对局 2，再取消并选择“一并取消局内视频收藏”：
+    //    clip2 被取消收藏，但 f.path 因为仍被已收藏的对局 1 引用而被保护跳过！
+    set_match_favorite(&f.conn, &f.account, &game2, true, true).unwrap();
+    let cascade_unfav = set_match_favorite(&f.conn, &f.account, &game2, false, true).unwrap();
+    assert!(!cascade_unfav.mark.favorite);
+    assert_eq!(cascade_unfav.videos_updated, 1);
+    assert_eq!(cascade_unfav.videos_skipped, 1);
+    let m_final = marks(&f.conn).unwrap();
+    assert!(m_final[f.path.to_str().unwrap()].favorite);
+    assert!(!m_final.contains_key(clip2.to_str().unwrap()));
+
+    // 7. 清空对局 2 备注且未收藏后，空行应从 match_marks 清除
+    edit_match_note(&f.conn, &f.account, &game2, "   ").unwrap();
+    let remaining = match_marks(&f.conn).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].match_id, f.game);
+}

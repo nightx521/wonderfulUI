@@ -45,6 +45,34 @@ pub async fn storage_marks() -> Result<HashMap<String, VideoMark>> {
 }
 
 #[tauri::command]
+pub async fn storage_match_marks() -> Result<Vec<MatchMarkEntry>> {
+    crate::run_blocking(|| with_library(match_marks)).await
+}
+
+#[tauri::command]
+pub async fn storage_match_note(
+    openid: String,
+    match_id: String,
+    note: String,
+) -> Result<MatchMarkEntry> {
+    crate::run_blocking(move || with_library(|conn| edit_match_note(conn, &openid, &match_id, &note)))
+        .await
+}
+
+#[tauri::command]
+pub async fn storage_match_favorite(
+    openid: String,
+    match_id: String,
+    favorite: bool,
+    cascade_videos: bool,
+) -> Result<MatchFavoriteReport> {
+    crate::run_blocking(move || {
+        with_library(|conn| set_match_favorite(conn, &openid, &match_id, favorite, cascade_videos))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn storage_note(id: String, note: String, path: Option<String>) -> Result<()> {
     crate::run_blocking(move || with_library(|conn| edit_note(conn, &id, &note, path.as_deref())))
         .await
