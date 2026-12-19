@@ -1,6 +1,6 @@
 [package]
 name = "wonderful-ui"
-version = "1.3.0-beta.5"
+version = "1.3.0"
 authors = ["WizisCool", "murainy", "WonderfulUI Contributors"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/nightx521/wonderfulUI"

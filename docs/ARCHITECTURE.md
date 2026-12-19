@@ -272,7 +272,7 @@ bun run build
 上运行发布验证、NSIS 构建和安装包发布。macOS 的浏览器、类型、单测或
 Vite 证据不能替代这些 Windows 行为验证。
 
-## 本地视频管理（1.3.0-beta.5）
+## 本地视频管理（1.3.0）
 
 - `library/storage` 在 schema 11 上幂等添加 `video_trash`、`video_favorites`、`video_notes`、
   `match_marks`，`schema_is_current` 同步核验全部 18 张表，避免旧预览版升级跳过建表。无需重扫，
