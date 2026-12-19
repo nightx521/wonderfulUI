@@ -75,7 +75,7 @@
         <span class="match-performance">
           <span class="match-kda" :data-tip="statsHint || undefined">{{ kdaText }}</span>
           <span v-for="moment in moments" :key="moment.tone" class="match-moment"
-            :class="`moment-${moment.tone}`" :title="moment.description" :data-tip="moment.description"
+            :class="`moment-${moment.tone}`" :data-tip="moment.description"
             :aria-label="moment.description">{{ moment.label }}</span>
         </span>
         <span class="match-video-chip">

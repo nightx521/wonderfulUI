@@ -51,12 +51,15 @@ describe('MatchCard', () => {
     const videos = ['四杀时刻', '五杀时刻', '五杀时刻'].map(video_type => ({ video_type })) as MatchRecord['videos'];
     const wrapper = mountCard(mkMatch({ tier: { tier_before: 11, tier_after: 12 }, videos }));
     expect(wrapper.get('.match-rank').attributes('aria-label')).toBe('赛前段位：白银三；赛后段位：黄金一');
+    expect(wrapper.get('.match-rank').attributes('data-tip')).toBe('赛前段位：白银三；赛后段位：黄金一');
+    expect(wrapper.get('.match-rank').attributes('title')).toBeUndefined();
     expect(wrapper.findAll('.rank-icon')).toHaveLength(2);
     for (const icon of wrapper.findAll('.rank-icon')) expect(icon.attributes('src')).toMatch(/^\/valorant\/ranks\//);
     expect(wrapper.get('.moment-four').text()).toBe('四杀');
     expect(wrapper.get('.moment-five').text()).toBe('五杀');
     expect(wrapper.findAll('.match-moment')).toHaveLength(2);
     expect(wrapper.get('.moment-four').attributes('data-tip')).toBe('含四杀时刻视频');
+    expect(wrapper.get('.moment-four').attributes('title')).toBeUndefined();
     expect(wrapper.attributes('aria-label')).toContain('含五杀时刻视频');
     expect(wrapper.get('.match-kda').text()).toBe('14/12/5');
     wrapper.unmount();

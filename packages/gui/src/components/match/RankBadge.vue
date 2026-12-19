@@ -1,5 +1,5 @@
 <template>
-  <span class="match-rank" :title="rank.description" :data-tip="rank.description" :aria-label="rank.description">
+  <span class="match-rank" :data-tip="rank.description" :aria-label="rank.description">
     <template v-for="(entry, index) in rank.entries" :key="index">
       <span v-if="index" class="rank-arrow" aria-hidden="true">→</span>
       <span class="rank-entry">

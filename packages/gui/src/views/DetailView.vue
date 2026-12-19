@@ -999,7 +999,8 @@ onUnmounted(() => {
 .clip-note span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .detail-match-actions {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  margin: -6px 0 12px;
+  padding: 10px var(--pad);
+  border-bottom: 1px solid var(--border-soft);
 }
 .detail-action-btn {
   display: inline-flex; align-items: center; gap: 5px;
@@ -1015,8 +1016,9 @@ onUnmounted(() => {
 }
 .detail-match-actions .push { margin-left: auto; }
 .match-note-bar {
-  display: flex; align-items: center; gap: 6px; width: 100%;
-  margin: -4px 0 12px; padding: 7px 10px;
+  display: flex; align-items: center; gap: 6px;
+  width: calc(100% - var(--pad) * 2);
+  margin: 10px var(--pad); padding: 7px 10px;
   border: 1px solid color-mix(in oklch, var(--warn) 35%, var(--border));
   border-radius: var(--radius); background: var(--surface-2);
   color: var(--warn); font-size: 12px; text-align: left; cursor: pointer;
